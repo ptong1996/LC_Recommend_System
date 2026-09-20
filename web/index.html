@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8" />
+<title>LC 智能理财推荐系统</title>
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta name="referrer" content="same-origin" />
+<link rel="icon" type="image/png" href="/static/img/favicon.png?v=1" />
+<link rel="stylesheet" href="/static/style.css?v=45" />
+<script src="/static/vendor/vis-network.min.js?v=45"></script>
+</head>
+<body>
+<div id="app">
+
+  <!-- 登录层: 未登录时覆盖全屏. v0.9.0 起所有接口都要身份, 没它页面只能看到 401 -->
+  <div class="login-overlay" id="login-overlay" hidden>
+    <form class="login-card" id="login-form" autocomplete="on">
+      <div class="login-brand"><img class="logo-img" src="/static/img/logo-mark.png?v=1" alt="中邮理财" /> LC 智能理财推荐系统</div>
+      <div class="login-sub">理财经理工作台 · 请登录后使用</div>
+
+      <label class="login-lbl" for="login-id">工号</label>
+      <input id="login-id" class="input" type="text" name="username"
+             autocomplete="username" placeholder="请输入理财经理工号" />
+
+      <label class="login-lbl" for="login-pwd">口令</label>
+      <input id="login-pwd" class="input" type="password" name="password"
+             autocomplete="current-password" placeholder="请输入口令" />
+
+      <div class="login-err" id="login-err" hidden></div>
+      <button class="btn-primary login-btn" id="login-submit" type="submit">登 录</button>
+      <div class="login-hint" id="login-hint">
+        登录后可查看<b>本人名下</b>客户信息；管理员可查看全部客户并使用产品库管理功能。
+      </div>
+    </form>
+  </div>
+
+  <!-- 顶栏 -->
+  <header class="topbar">
+    <div class="brand">
+      <img class="logo-img" src="/static/img/logo-mark.png?v=1" alt="中邮理财" />
+      <div>
+        <div class="brand-title">LC 智能理财推荐系统 <span class="badge" id="mode-badge">…</span> <span class="badge b-ver" id="version-badge" title="后端进程自报的版本 —— 改了后端代码必须重启服务，否则这里会一直显示旧版本">v…</span></div>
+        <div class="brand-sub">产品经理工作台 · 产品库检索 · 业绩归因 · 知识图谱 · 适当性校验</div>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <button id="btn-import-products" class="btn-mini btn-warn" hidden
+              title="上传《开放式产品业绩表现统计》Excel → 自动识别表头 → 预检变更 → 确认后落库并重建 KG / 向量库（需管理员）">📥 导入产品库</button>
+      <input type="file" id="file-import-products" accept=".xlsx,.xlsm" hidden />
+      <button id="btn-sync-products" class="btn-mini" hidden
+              title="从产品系统接口拉取最新产品数据（需管理员；未配置 LC_PS_* 时不可用）">🔗 接口同步</button>
+      <button id="btn-refresh-products" class="btn-mini" hidden
+              title="只重读本地产品库 (不联产品系统，需管理员)">🔄 刷新数据</button>
+      <span class="user-chip" id="user-chip" hidden>
+        <span class="uc-name" id="uc-name">—</span>
+        <span class="uc-role" id="uc-role"></span>
+        <button class="btn-mini" id="btn-logout" type="button" title="退出登录并清除本机会话">退出</button>
+      </span>
+    </div>
+  </header>
+
+  <!-- 市场指数条 (真实行情, 带缓存与降级) -->
+  <div class="market-bar" id="market-bar">
+    <span class="mb-label">市场指数</span>
+    <span class="mb-local" id="mb-local">本地产品库 —</span>
+    <span class="mb-sync" id="mb-sync" title="产品库同步状态"></span>
+    <button class="mb-btn" id="btn-refresh-quotes" title="拉取最新指数行情">刷新行情</button>
+    <span class="mb-sep">|</span>
+    <div class="mb-indices" id="mb-indices">
+      <span class="mb-note">指数加载中…</span>
+    </div>
+    <span class="mb-note" id="mb-note"></span>
+  </div>
+
+  <main class="main">
+    <!-- 左：客户查询 + 输入 + 推荐 -->
+    <section class="col col-left">
+      <div class="card">
+        <h3>客户查询 <span class="meta" id="customer-meta"></span></h3>
+
+        <div class="customer-search">
+          <input id="customer-id" class="input" type="text" autocomplete="off"
+                 aria-label="客户号"
+                 placeholder="客户号，如 U001" />
+          <input id="customer-name" class="input" type="text" autocomplete="off"
+                 aria-label="姓名"
+                 placeholder="姓名，如 张三" />
+          <select id="customer-risk" class="input">
+            <option value="">全部风险</option>
+            <option value="PR1">PR1 谨慎型</option>
+            <option value="PR2">PR2 稳健型</option>
+            <option value="PR3">PR3 平衡型</option>
+            <option value="PR4">PR4 进取型</option>
+            <option value="PR5">PR5 激进型</option>
+          </select>
+          <button id="btn-customer-search" class="btn-mini">🔍 查询</button>
+          <button id="btn-customer-reset" class="btn-mini">重置</button>
+        </div>
+        <div class="cs-hint">客户号、姓名、风险等级 —— 三者均非必填</div>
+        <div class="customer-results" id="customer-results" hidden></div>
+
+        <!-- 已选客户信息卡 -->
+        <div class="customer-card" id="customer-card" hidden>
+          <div class="cc-head">
+            <span class="cc-name" id="cc-name">—</span>
+            <span class="cc-id" id="cc-id"></span>
+            <span class="cc-risk rec-risk" id="cc-risk"></span>
+          </div>
+          <div class="cc-grid" id="cc-grid"></div>
+          <div class="cc-block">
+            <span class="cc-label">投资目标</span>
+            <div class="cc-tags" id="cc-goals"></div>
+          </div>
+          <div class="cc-block">
+            <span class="cc-label">持有产品</span>
+            <div class="cc-tags" id="cc-holds"></div>
+          </div>
+        </div>
+
+        <label class="lbl" style="margin-top:12px;">需求描述</label>
+        <textarea id="query-input" class="input" rows="3"
+          placeholder="例：给这位客户做一笔 3 年后要用的教育金，控制在 PR2 以内"></textarea>
+
+        <div class="row">
+          <label class="lbl" style="flex:1">场景预设</label>
+          <select id="preset" class="input" style="flex:2">
+            <option value="">— 自定义 —</option>
+            <option>我想给孩子准备一笔教育金，大概 3 年后用，希望稳健一些</option>
+            <option>我想追求高收益，能接受较大波动，有没有好的权益类产品推荐？</option>
+            <option>我有 20 万闲钱，想做养老储备，长期投资可以接受中等风险</option>
+            <option>我想要流动性强的产品做应急资金，本金不能亏</option>
+          </select>
+        </div>
+
+        <div class="action-row">
+          <button id="btn-recommend" class="btn-primary">▶ 开始推荐</button>
+        </div>
+      </div>
+
+      <!-- 推荐卡片 -->
+      <div class="card" id="rec-card" hidden>
+        <h3>推荐结果 <span class="meta" id="rec-meta"></span></h3>
+        <!-- 语义召回降级横幅（平时隐藏）：真实嵌入失败时会退回本地兜底向量，
+             此时语义通道的排序依据已失效，但结果看起来与正常时一模一样 -->
+        <div id="rec-semantic-note" hidden></div>
+        <div id="rec-list" class="rec-list"></div>
+      </div>
+
+      <!-- 行为信号面板 -->
+      <div class="card" id="behavior-card" hidden>
+        <h3>📊 客户行为信号 <span class="meta" id="behavior-meta"></span></h3>
+        <div id="behavior-summary" class="behavior-grid"></div>
+        <div id="behavior-events" class="behavior-events"></div>
+      </div>
+
+      <!-- 组合配置 -->
+      <div class="card" id="portfolio-card" hidden>
+        <h3>🎯 组合配置</h3>
+        <div class="card-sub" id="portfolio-meta"></div>
+        <div id="portfolio-pie-wrap">
+          <canvas id="portfolio-canvas" width="180" height="180"></canvas>
+          <div id="portfolio-weights" class="portfolio-weights"></div>
+        </div>
+        <div id="portfolio-holdings"></div>
+        <div id="portfolio-constraints"></div>
+      </div>
+    </section>
+
+    <!-- 中：可视化 -->
+    <section class="col col-mid">
+      <div class="card tabs-card">
+        <div class="tabs">
+          <button class="tab active" data-tab="kg">🌐 知识图谱</button>
+          <button class="tab" data-tab="trace">⚡ 执行轨迹</button>
+          <button class="tab" data-tab="detail">📋 推荐详情</button>
+          <button class="tab" data-tab="rules">📜 规则库</button>
+        </div>
+        <div class="tab-content">
+          <div class="tab-pane active" id="pane-kg">
+            <div class="kg-toolbar">
+              <nav class="kg-crumbs" id="kg-crumbs"></nav>
+              <span class="kg-stats" id="kg-stats"></span>
+              <label class="kg-opt">
+                <input type="checkbox" id="kg-common">显示高频概念
+              </label>
+              <span class="kg-legend">
+                <span class="lg lg-line"></span>产品线
+                <span class="lg lg-series"></span>系列
+                <span class="lg lg-product"></span>产品
+                <span class="lg lg-concept"></span>概念
+              </span>
+            </div>
+            <div class="kg-note" id="kg-note"></div>
+            <div id="kg-canvas"></div>
+          </div>
+          <div class="tab-pane" id="pane-trace">
+            <div id="trace-view"><div class="empty">推荐后将显示执行轨迹…</div></div>
+          </div>
+          <div class="tab-pane" id="pane-detail">
+            <div id="detail-view"><div class="empty">推荐后将显示意图、风险、合规详情…</div></div>
+          </div>
+          <div class="tab-pane" id="pane-rules">
+            <!-- 管理员工具条: 默认隐藏, 由 /api/rules 的 can_manage_rules 决定显隐 -->
+            <div class="rule-toolbar" id="rule-toolbar" hidden>
+              <span class="rt-hint">判定逻辑固定（骨架），<b>只有阈值/词表可调</b> —— 保存后立即生效</span>
+              <button class="btn-mini btn-primary-mini" id="btn-rule-new"
+                      title="选一个判定骨架，填参数（需管理员）">➕ 新增规则</button>
+              <button class="btn-mini" id="btn-rule-reset-all"
+                      title="删掉全部自建规则，内置 5 条恢复默认参数与默认开关">♻️ 恢复内置默认</button>
+            </div>
+            <div id="rules-view"><div class="empty">规则加载中…</div></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 右：产品库 + 解释器 + 提示 -->
+    <section class="col col-right">
+      <!-- 产品库检索 -->
+      <div class="card">
+        <h3>📦 产品库 <span class="meta" id="products-meta">加载中…</span></h3>
+
+        <div class="prod-filters">
+          <input id="prod-search" class="input" type="text" autocomplete="off"
+                 placeholder="产品名称 / 代码 / 系列 / 标签，如 鸿锦、PR2、养老" />
+          <select id="prod-filter-type" class="input">
+            <option value="">全部类别</option>
+          </select>
+          <select id="prod-filter-risk" class="input">
+            <option value="">全部风险</option>
+          </select>
+          <select id="prod-filter-open" class="input">
+            <option value="">全部开放方式</option>
+          </select>
+          <button id="btn-prod-search" class="btn-mini btn-primary-mini">🔍 检索</button>
+          <button id="btn-prod-reset" class="btn-mini">重置</button>
+        </div>
+
+        <div id="products-list" class="prod-list"></div>
+        <div id="products-more" class="prod-more" hidden>
+          <button id="btn-products-more" class="btn-mini">▼ 加载更多</button>
+        </div>
+      </div>
+
+      <!-- 产品解释器 -->
+      <div class="card">
+        <h3>🔍 产品解释器 <span class="meta" id="exp-source"></span></h3>
+        <div id="explain-empty" class="empty">点上方产品或推荐卡片查看产品档案…</div>
+        <div id="explain-view" hidden>
+          <div class="explain-header">
+            <div class="explain-name" id="exp-name"></div>
+            <div class="explain-meta" id="exp-meta"></div>
+            <div class="explain-tags" id="exp-tags"></div>
+          </div>
+
+          <!-- 基本要素 -->
+          <div class="explain-block">
+            <div class="eb-title">📋 基本要素</div>
+            <div class="kv-grid" id="exp-basics"></div>
+          </div>
+
+          <!-- 业绩基准 -->
+          <div class="explain-block">
+            <div class="eb-title">🎯 业绩比较基准 <span class="meta" id="exp-bench-kind"></span></div>
+            <div id="exp-benchmark"></div>
+          </div>
+
+          <!-- 关键业绩快照 -->
+          <div class="explain-block">
+            <div class="eb-title">📊 关键业绩</div>
+            <div id="exp-stats"></div>
+          </div>
+
+          <!-- 多周期业绩矩阵 -->
+          <div class="explain-block">
+            <div class="eb-title">📈 多周期业绩归因</div>
+            <div id="exp-periods"></div>
+          </div>
+
+          <!-- 资产配置 -->
+          <div class="explain-block">
+            <div class="eb-title">🥧 资产配置</div>
+            <div id="exp-allocation"></div>
+          </div>
+
+          <!-- 历史收益走势 -->
+          <div class="explain-block">
+            <div class="eb-title">
+              📉 历史收益走势
+              <span class="perf-range" id="perf-range">
+                <button class="perf-range-btn" data-months="6">近6月</button>
+                <button class="perf-range-btn active" data-months="12">近1年</button>
+                <button class="perf-range-btn" data-months="24">近2年</button>
+              </span>
+            </div>
+            <div class="perf-chart-wrap">
+              <canvas id="perf-canvas" height="170"></canvas>
+              <div class="perf-loading" id="perf-loading" hidden>加载中…</div>
+            </div>
+            <div class="perf-legend" id="perf-legend"></div>
+            <div class="perf-stats" id="perf-stats"></div>
+            <div class="perf-note" id="perf-note"></div>
+          </div>
+
+          <!-- 同类对比 -->
+          <div class="explain-block">
+            <div class="eb-title">⚖️ 同类对比 <span class="meta" id="peers-meta"></span></div>
+            <div id="exp-peers"><div class="empty">加载中…</div></div>
+          </div>
+
+          <!-- 选品维度 (图谱关联概念) -->
+          <div class="explain-block">
+            <div class="eb-title">🧠 选品维度</div>
+            <div id="exp-concepts"></div>
+          </div>
+
+          <!-- 适当性校验 -->
+          <div class="explain-block">
+            <div class="eb-title">🛡 适当性校验 <span class="meta" id="exp-risk-meta"></span></div>
+            <div id="exp-rules"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 使用提示 -->
+      <div class="card">
+        <h3>💡 产品经理使用提示</h3>
+        <ul class="tips">
+          <li><b>1.</b> 右栏 <b>📦 产品库</b> 支持按 名称/代码/系列/标签、类别、风险、开放方式 检索（本地产品库）</li>
+          <li><b>2.</b> 点任一行打开 <b>🔍 产品解释器</b>：基本要素 → 业绩基准 → 多周期业绩 → 资产配置 → 收益走势 → 同类对比 → 选品维度 → 适当性校验</li>
+          <li><b>3.</b> 需要给客户出方案时，先在左栏 <b>🔍 查询客户</b> → 填需求 → <b>▶ 开始推荐</b>，中栏看图谱与执行轨迹</li>
+          <li><b>4.</b> 顶部 <b>市场指数</b> 为真实行情（腾讯/新浪，取不到才落本地快照）；<b>🔄 刷新数据</b> 重读本地产品库（data/products.json）</li>
+          <li><b>5.</b> 拿到上游业务表时，点顶部 <b>📥 导入产品库</b> 直接上传 Excel：自动识别表头 → 预检变更 → 确认后落库并重建 KG / 向量库。<b>🔗 接口同步</b> 走产品系统接口（未配置时不可用）</li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <!-- 导入产品库: 选文件 → 预检 (只算变更) → 确认 → 落库 -->
+  <div class="imp-overlay" id="imp-overlay" hidden>
+    <div class="imp-dialog" role="dialog" aria-modal="true" aria-labelledby="imp-title">
+      <div class="imp-head">
+        <div class="imp-title" id="imp-title">📥 导入产品库</div>
+        <button class="imp-close" id="btn-imp-close" type="button"
+                title="关闭" aria-label="关闭">✕</button>
+      </div>
+      <div class="imp-body" id="imp-body"></div>
+      <div class="imp-foot" id="imp-foot"></div>
+    </div>
+  </div>
+
+  <!-- 规则编辑 (仅管理员): 骨架固定 → 只渲染该骨架的参数表单 -->
+  <div class="imp-overlay" id="rule-overlay" hidden>
+    <div class="imp-dialog" role="dialog" aria-modal="true" aria-labelledby="rule-title">
+      <div class="imp-head">
+        <div class="imp-title" id="rule-title">✏️ 编辑规则</div>
+        <button class="imp-close" id="btn-rule-close" type="button"
+                title="关闭" aria-label="关闭">✕</button>
+      </div>
+      <div class="imp-body" id="rule-body"></div>
+      <div class="imp-foot" id="rule-foot"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+</div>
+<script src="/static/app.js?v=45"></script>
+</body>
+</html>

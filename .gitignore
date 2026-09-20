@@ -1,0 +1,59 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# IDE
+.idea/
+.vscode/
+
+# 密钥 — 绝不能提交. 模板见 .env.example, 复制成 .env 后填自己的 key
+.env
+.env.local
+
+# Data & DB
+vector_db/
+*.db
+*.sqlite3
+data/online_cache.json
+
+# 运行时产物 (产品库本体 data/products.json 要提交, 这些不要)
+data/backups/
+data/sync_audit.jsonl
+data/admin_audit.jsonl
+data/admin_audit.jsonl.*
+data/market_indices_cache.json
+data/__test_tmp/
+.tmp_extract/
+
+# 运行时生成的**密钥 / 口令哈希** —— 2026-09-17 生产审查 P1-7
+#
+# data/.auth_secret 是 token 的 HMAC 签名密钥 (tools/auth.py 在缺少
+# LC_AUTH_SECRET 时自动生成, 权限 0600)。它此前不在忽略列表里: 一次
+# `git add -A` 就会把签名密钥提交上去 —— 拿到它即可**伪造任意经理的会话**,
+# 而无状态 token 没有吊销中心可救。
+# data/managers.json 是本地账号库(含口令哈希)、data/auth_denylist.json 是
+# 登出撤销名单, 同理不该进版本库。
+data/.auth_secret
+data/managers.json
+data/auth_denylist.json
+# 单实例检测锁 (api/server.py 启动时建) —— 纯运行时产物
+data/.lc_singleton.lock
+# 产品库写盘互斥锁 (tools/product_sync.py 的 flock) —— 运行时产物
+data/products.json.lock
+
+# 验证/截图产物 — 别提交 (agent 验证时产生; 项目目前没有任何需要提交的图片资源)
+# 若将来真要提交某张图, 用 `git add -f <file>` 单独放行
+lc_screenshots/
+*.png
+
+# Test
+.pytest_cache/
+*.coverage
+htmlcov/
+
+# OS
+.DS_Store

@@ -1,0 +1,54 @@
+# ============================================================================
+# 版本已锁定 (==) —— 2026-09-17 生产审查 P1-8
+#
+# 为什么不能全用 ">=":  上线时 `pip install -r requirements.txt` 会解析到"当天"
+# 的最新版。numpy 2.x、chromadb/fastapi 跨大版本都会让行为漂移甚至启动失败,
+# 而"测试环境 ≠ 生产环境"会让此前所有验证结论在目标机上失效。
+# chromadb 尤其敏感 —— 它与 Python 版本强耦合, 而本工程**必须**用装了 chromadb
+# 的解释器启动 (否则静默回落到内存向量库: 每次重启重新嵌入 147 只产品,
+# 那是真花钱的)。
+#
+# 实测通过的组合 (2026-09-17):  Python 3.13.9 (Anaconda) + 下列版本
+#   单测 649 例全绿 · scripts/verify_chain.py 41 PASS · verify_rules_e2e 32 PASS
+#
+# 换环境请在目标机上跑一遍:
+#   pip install -r requirements.txt
+#   python api/server.py            # 启动日志里确认 vector_store=chroma
+#   curl -s http://127.0.0.1:8765/api/health
+# ============================================================================
+
+# 核心依赖: 推荐引擎 + HTTP API
+numpy==1.26.4
+fastapi==0.140.0
+uvicorn[standard]==0.48.0
+requests==2.32.5          # 行情抓取 (腾讯/新浪) + 产品系统 HTTP 客户端
+
+# fastapi 的两个关键传递依赖 —— 一并锁住. 它们跨版本变化会直接影响请求解析 /
+# 校验行为 (starlette 1.x 与 0.x 的中间件语义有差异), 不锁等于没锁 fastapi.
+starlette==1.1.0
+pydantic==2.12.4
+
+# 客户域数据库 —— tools/mysql_data_source.py 读客户档案 / 行为事件必需
+# (客户数据存本地 MySQL 的独立 schema, 见 README「客户数据（MySQL）」;
+#  缺这个包时客户源会自动回退内置演示数据, 服务仍可启动)
+pymysql==1.1.1
+
+# 产品库数据导入 —— scripts/build_product_library.py 读业务 Excel 必需,
+# 集成层 file 模式读 .xlsx 也用它 (缺失时 build 脚本会直接 ModuleNotFoundError)
+openpyxl==3.1.2
+python-multipart==0.0.29  # /api/products/import 的 multipart 上传 (缺它 FastAPI 启动即报错)
+
+# 可选: 真实 LLM / 持久向量库 / 备用行情源
+# 启用真实 LLM:   把 .env.example 复制成 .env, 填 LC_LLM_API_KEY 并设 LC_LLM_ENABLED=1
+# 启用持久向量库: LC_USE_CHROMA=1
+# 备用行情源:     LC_INDEX_PROVIDER=akshare
+openai==2.54.0            # OpenAIClient (LC_LLM_ENABLED=1 时)
+chromadb==1.5.9           # ChromaVectorStore (LC_USE_CHROMA=1 时) — 与 Python 版本强耦合
+akshare==1.18.83          # market_index 的 akshare provider (可选, 腾讯/新浪已够用)
+
+# .env 读取 (tools/env_loader.py) — 缺了也能跑, 会退回内置极简解析
+python-dotenv==1.1.0
+
+# 开发/测试
+pytest==8.4.2
+httpx==0.28.1             # fastapi.testclient 依赖
