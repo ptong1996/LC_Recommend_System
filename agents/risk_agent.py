@@ -28,7 +28,7 @@ from tools.rule_engine import RuleEngine
 
 log = logging.getLogger("lc_recommend_system.risk_agent")
 
-# 数值 ↔ 规范等级名统一使用 models.risk_level.risk_num (RISK_NUM 为重复副本, 已删除)
+# 数值：规范等级名统一使用 models.risk_level.risk_num
 NUM_RISK = NUM_LEVEL
 
 
@@ -100,12 +100,6 @@ class RiskAgent(BaseAgent):
         final_score = self._aggregate(votes)
 
         # === 2.5 适当性约束: 官方评估是"可投上限", 客户口述只能向下收紧 ===
-        # 旧实现是 `if intent_score - base_num >= 1.5: final_score = max(final_score, 3.0)`,
-        # 即"用户说激进 → 至少拉到 R3"。问题在于 final_risk_level 同时被三处当作
-        # "客户可承受等级"消费: matching_agent 的语义/规则召回过滤, 以及
-        # compliance_agent 的 RISK_MATCH 判定 —— 于是 PR2 客户说一句"要高收益"
-        # 就能让召回与合规检查同时放宽, 推荐记录里还显示"合规通过"。
-        # 投资者适当性要求: 风险测评结果是硬上限, 客户自述只应让它更严。
         declared_above_assessment = intent_score - base_num >= 1.5
         if declared_above_assessment:
             # 自述比测评更激进: 不放宽上限, 只标记需人工复核 / 重新测评
@@ -139,11 +133,7 @@ class RiskAgent(BaseAgent):
             "adjustment":      round(final_score - base_num, 2),
             "final_risk_level": final_level,
             "final_risk_score": round(final_score, 2),
-            # 评估时**看到**的上下文 — 不是评分输入, 别当成权重读.
-            # 分数只由 votes (base/intent/behavior) 加权得出, 见上方 _aggregate;
-            # 真实的评分输入请读下面的 "votes" (带 source/score/weight)。
-            # 之前这里叫 adjustment_factors 且塞了 market_factor=0.5, 会让人以为
-            # 市场因子在改分数 —— 实际它既没接数据源, 也不参与计算。已删除。
+            # 评估时**看到**的上下文 — 不是评分输入, 别当成权重读
             "assessment_context": {
                 "intent_preference":  pref,
                 "debt_ratio":         profile.get("debt_ratio", 0),
@@ -156,9 +146,6 @@ class RiskAgent(BaseAgent):
             "compliance_warnings": compliance["warnings"],
             "assessment_time":     datetime.now().isoformat(),
 
-            # === contract: 新字段 ===
-            # 注: final_risk_level 上面已写过一次, 这里不再重复定义 ——
-            # 重复键会让静态检查报警(F601), 且两处一旦漂移就变成"读哪个看运气"。
             "risk_type_label":     level_label(final_level),   # 谨慎型/稳健型/…
             # 自述高于测评 → 已按测评档位封顶, 并标记需人工复核 / 重新测评
             "needs_review":             declared_above_assessment,

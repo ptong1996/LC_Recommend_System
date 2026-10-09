@@ -1,18 +1,8 @@
 # _*_ coding : utf-8 _*_
-"""全链路验收 — 产品库更新后, 所有派生数据/展示是否同步刷新.
+"""全链路验收 — 产品库更新后, 所有派生数据/展示是否同步刷新
 
 用法:
     python scripts/verify_chain.py      # 退出码 0 = 全绿, 1 = 有失败项
-
-跑在 data/products.json 的**临时副本**上, 绝不碰真实产品库.
-覆盖:
-  A. 基线 (147 产品 / KG / 向量库 / catalog_version)
-  B. 同步: 新增 1 只 + 上游下架 1 只
-  C. 全链路刷新: 数据源 / KG / 向量库 / 会话 / 悬空持仓 / runtime_mode
-  D. 新增产品可用 (解释器 + 基准)
-  E. 下架产品: 不在在售列表, 但档案保留且带 delisted_at
-  F. 幂等性: 同一份上游数据再同步一次 → 零变更、不重复刷新
-  G. 回滚 + 审计 + 定时器
 """
 from __future__ import annotations
 
@@ -37,10 +27,6 @@ os.environ["LC_PRODUCTS_JSON"] = str(TMP_LIB)
 os.environ["LC_INDEX_PROVIDER"] = "local"
 os.environ["LC_INDEX_OFFLINE"] = "1"
 os.environ["LC_PS_ENABLED"] = "0"
-# 向量库必须**一起**隔离 (2026-09-17 修复): 原本只隔离了产品库, 向量库却写
-# 项目的 ./vector_db —— 即服务进程正在用的那一个。两个进程并发写同一个
-# Chroma SQLite 会 "database is locked" 甚至损坏库; 而且脚本合成的
-# `VERIFY_NEW_0001` 会真的留在生产向量库里, 还排在语义召回第 1 名。
 os.environ["LC_VECTOR_DIR"] = str(TMP / "vector_db")
 
 PASS, FAIL = [], []
@@ -226,15 +212,6 @@ from tools.catalog_manager import next_run_time                # noqa: E402
 nxt = next_run_time(24, 6)
 check("定时器下次运行时间可计算", nxt is not None, nxt.isoformat(timespec="seconds"))
 
-# ---------------------------------------------------------------- #
-# H. 收尾: 合成产品已随临时向量库一起丢弃 (这里只做确认)
-# ---------------------------------------------------------------- #
-# 历史 (2026-09-17 之前): 本脚本用 `LC_PRODUCTS_JSON` 隔离产品库, 但向量库
-# 写的是项目的 ./vector_db (服务正在用的那个), 于是每跑一次验收, 合成的
-# `VERIFY_NEW_0001` 就真的留在生产向量库里, 且**排语义召回第 1 名**
-# (查询「每日开放 固定收益 稳健 低风险」得分 0.666, 高于所有真实产品)。
-# 现在 `LC_VECTOR_DIR` 已指向临时目录, 生产库不再被碰; 下面这段确认"下架即出库"
-# 的行为本身没退化。
 try:
     if st.vector_store.has(NEW_ID):
         st.vector_store.delete(NEW_ID)

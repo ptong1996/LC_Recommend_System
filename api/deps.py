@@ -1,24 +1,5 @@
 # _*_ coding : utf-8 _*_
-"""API 依赖 — 身份识别、角色校验、客户归属校验.
-
-这是 v0.9.0 的分界线: 在这之前 ``api/routes.py`` 里 25 个路由**一个都不要求
-身份**。现在所有业务路由都挂在带 ``Depends(get_current_manager)`` 的 router 上
-(见 ``api/routes.py`` 末尾的 ``public_router`` / ``router`` 拆分), 于是:
-
-    · 新增路由**默认就是受保护的** —— 安全默认, 而不是"记得加装饰器";
-    · 拿不到身份 → 401; 拿到身份但越权 → 403/404。
-
-身份从哪来 (按优先级)
-    1. ``LC_AUTH_TRUSTED_HEADER`` 指定的头 —— 网关/SSO 注入可信身份时用。
-       ⚠️ **只有来自 ``LC_AUTH_TRUSTED_PROXIES`` 白名单的请求才采信它**
-       (v0.11.1 / P1-8 起)。原先这条路径不校验来源, 等于"配了它就没有认证":
-       任何能连到本服务的人带一个 ``X-Auth-User: ADMIN001`` 就能冒充管理员
-       (读全量客户 / 编辑合规规则 / 整库回滚产品库)。同项目的 ``client_ip_of``
-       早就只信可信代理的 XFF, 唯独可信身份头漏了 —— 现在两者共用同一套判定。
-    2. **HttpOnly Cookie** —— 浏览器路径。HttpOnly 让 XSS 偷不走 token,
-       SameSite=Strict 让跨站请求带不上它 (CSRF)。
-    3. ``Authorization: Bearer <token>`` —— 脚本/命令行/联调路径。
-"""
+"""API 依赖 — 身份识别、角色校验、客户归属校验"""
 from __future__ import annotations
 
 import logging
@@ -146,12 +127,7 @@ def require_admin(request: Request,
                   manager: Dict[str, Any] = Depends(get_current_manager)) -> Dict[str, Any]:
     """管理类接口的权限闸门 (reload / sync / rollback / import).
 
-    这些操作是**破坏性**的: rollback 能把产品库倒回任意历史备份, import 能整库
-    替换, reload 会重新嵌入全部产品 (产生调用费用)。必须限定有权限的人。
-
-    v0.9.1 起判的是 ``can_manage_products`` 权限位 (存在 ``manager`` 表里),
-    不再是 ``role == admin``: 于是"能管产品库"和"能看全部客户"变成两件独立的事
-    —— 可以给一个人开产品库管理权但不让他看全部客户, 反过来也行。
+    rollback 能把产品库倒回任意历史备份, import 能整库替换, reload 会重新嵌入全部产品 (产生调用费用)。必须限定有权限的人。
     """
     if not permissions_of(manager)["can_manage_products"]:
         _audit_deny(request, manager, "DENY_ADMIN_ACCESS",
@@ -169,13 +145,6 @@ def require_rule_admin(request: Request,
 
     判定口径只有一个, 在 ``tools/auth.can_edit_rules``: ``role == admin``
     **且**权限位 ``can_manage_rules`` 为 1。
-
-    为什么不像 ``require_admin`` 那样只看权限位: 产品库管理权是"可以单独授予
-    某位经理"的 (刷新产品库不动合规判定), 而规则编辑按用户口径**只给管理员,
-    其他人没有**。加角色这一层之后, 手工改库把权限位塞给一个理财经理也进不来。
-
-    为什么还要保留权限位: 管理员之间也需要"谁都不许动规则"的档位 ——
-    例如上线冻结期把某位管理员的 ``can_manage_rules`` 关掉, 不必降他的角色。
     """
     if not can_edit_rules(manager):
         _audit_deny(request, manager, "DENY_RULE_ADMIN",
@@ -201,11 +170,7 @@ class CustomerNotFound(HTTPException):
 
 
 def manager_scope(manager: Dict[str, Any]) -> Optional[str]:
-    """当前身份的数据范围: 返回工号 = 只看自己的客户; None = 全部客户.
-
-    v0.9.1 起读的是账号表里的 ``customer_scope`` 权限位, 不再按 role 推 ——
-    想让某位经理临时看全部客户, 改表里的值即可, 不用把他升成 admin。
-    权限位缺失 (老记录 / 手工构造的 dict) 时**保守**兜底: 认不出来就只看自己。
+    """当前身份的数据范围: 返回工号 = 只看自己的客户; None = 全部客户
     """
     scope = str(manager.get("customer_scope") or "").strip().lower()
     if scope not in (SCOPE_SELF, SCOPE_ALL):
@@ -218,10 +183,7 @@ def manager_scope(manager: Dict[str, Any]) -> Optional[str]:
 
 
 def load_customer_or_404(state, manager: Dict[str, Any], user_id: str) -> Dict:
-    """取客户档案, 并**在取数阶段**完成归属校验.
-
-    这是整个 P0-1 的关键函数: 任何按客户号取数据的路由都必须先过这里。
-    """
+    """取客户档案, 并**在取数阶段**完成归属校验。任何按客户号取数据的路由都必须先过这里。"""
     uid = (user_id or "").strip()
     if not uid:
         raise CustomerNotFound(user_id or "")
@@ -238,14 +200,7 @@ def load_customer_or_404(state, manager: Dict[str, Any], user_id: str) -> Dict:
 
 
 def client_ip(request: Request) -> str:
-    """客户端 IP — 审计展示 + **登录失败锁定键**的一部分.
-
-    ⚠️ 它不是"仅供展示"了: ``tools/auth.LoginThrottle`` 拿它做锁定键
-    ``(工号 + 客户端 IP)``, 所以取值口径必须不可被请求方伪造 ——
-    见 ``tools/audit.client_ip_of`` (只采信可信代理带来的 X-Forwarded-For,
-    白名单来自 ``LC_AUTH_TRUSTED_PROXIES``; 留空则一律用 TCP 对端地址)。
-    2026-09-17 生产审查 P1-5。
-    """
+    """客户端 IP — 审计展示 + **登录失败锁定键**的一部分"""
     from tools.audit import client_ip_of
     proxies = None
     try:

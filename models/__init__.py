@@ -6,11 +6,6 @@
 - ``knowledge_graph`` 知识图谱节点 / 边 / 图结构
 - ``risk_level``      风险等级换算与合法性校验
 - ``taxonomy``        业务词表 (英文枚举 ↔ 中文标签, 与前端 ``*_LABEL`` 对齐)
-
-> 2026-09 清理: v1 mock 时代的 ``user.py`` / ``products.py`` / ``market.py``
-> (``UserProfile`` / ``Product`` / ``MarketContext``) 全库已无引用 ——
-> 产品档案现由 ``tools/product_schema.py`` 统一约束, 客户与市场数据由
-> ``tools/data_source.py`` 直接返回 dict, 不再走这一层模型.
 """
 
 from .behavior import (

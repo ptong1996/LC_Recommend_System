@@ -1,6 +1,5 @@
 # _*_ coding : utf-8 _*_
 """系统入口 — 组装所有组件并运行 Demo.
-
 可两种方式运行:
     1. 直接运行 (推荐):        python main.py
     2. 包内运行:               python -m lc_recommend_system.main
@@ -15,7 +14,7 @@ if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
 # 先读 .env 再导入其它模块 —— 必须在 import config / llm_client 之前,
-# 否则模块级读环境变量时会漏掉 .env 里的配置 (pytest 下会自动跳过).
+# 否则模块级读环境变量时会漏掉.env 里的配置 (pytest 下会自动跳过).
 from tools.env_loader import load_env
 load_env()
 
@@ -55,11 +54,6 @@ def setup_logging(level: int = logging.INFO) -> logging.Logger:
 
 def build_hybrid_data_source() -> HybridDataSource:
     """构造产品数据源 — 纯本地 JSON 知识库 + 用户/行为数据源.
-
-    v0.5 起不再联网: 产品档案 (含收益/回撤/净值/规模) 全部由 data/products.json
-    维护. 客户档案 + 行为事件走客户域数据源 (默认本地 MySQL, 见
-    config.CustomerDBConfig), 库不可用时回退内置演示数据.
-
     环境变量:
         LC_PRODUCTS_JSON = data/products.json
     """
@@ -90,7 +84,7 @@ def main():
     log.info("=" * 60)
 
     # === 1. 工具组件 ===
-    # LLM: 有 .env / 环境变量里配了 API Key 就走真实模型, 否则用 mock.
+    # LLM: 有.env / 环境变量里配了API Key 就走真实模型, 否则用 mock.
     # 构造逻辑与 api/server.py 共用 build_llm_client, 免得两边判定漂移.
     sys_cfg = SystemConfig()
     llm_cfg = sys_cfg.llm
@@ -98,7 +92,7 @@ def main():
     log.info("LLM 模式: %s", llm_mode)
     data_source = build_hybrid_data_source()
 
-    # execution_log 上限走 config (与 api/server.py 同一份配置)
+    # execution_log 上限走 config
     rule_engine = RuleEngine(
         execution_log_max=sys_cfg.recommend.execution_log_max)
     for rule in create_default_rules():
@@ -109,9 +103,7 @@ def main():
     kg = build_static_kg(products, AGENT_INSTITUTIONS)
     log.info("知识图谱初始化: %d 节点 / %d 边", len(kg.nodes), len(kg.edges))
 
-    # === 3. 向量库 (与 api/server.py 共用 tools/indexer, 避免两边漂移) ===
-    # 不传 dimension: 交给向量库按第一条向量的实际长度自适应 —— 真实 embedding
-    # 是 1024 维, 写死 256 只会让日志骗人.
+    # === 3. 向量库===
     vector_store = InMemoryVectorStore()
     from tools.indexer import index_products
     index_products(vector_store, llm_client, products, kg=kg)
@@ -121,8 +113,6 @@ def main():
     behavior_tracker = BehaviorTracker(half_life_days=14)
 
     # === 5. Agents ===
-    # 权重 / 阈值走 sys_cfg.recommend —— 与 api/server.py 共用同一份配置,
-    # 不再各自硬编码 (历史 bug: 两边 vote_weights 漂移).
     rcfg = sys_cfg.recommend
     intent_agent = IntentAgent(llm_client=llm_client)
     risk_agent   = RiskAgent(llm_client=llm_client, rule_engine=rule_engine,

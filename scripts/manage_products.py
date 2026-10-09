@@ -10,8 +10,7 @@
     python scripts/manage_products.py remove 2601AB001C
     python scripts/manage_products.py reload
 
-批量建库请用 scripts/build_product_library.py (从业务 Excel 直接生成),
-本 CLI 只用于日常零散维护.
+批量建库请用 scripts/build_product_library.py (从业务 Excel 直接生成)
 """
 from __future__ import annotations
 

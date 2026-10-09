@@ -1,22 +1,5 @@
 -- ============================================================================
 -- LC_Recommend_System — 客户域 schema 初始化
--- ----------------------------------------------------------------------------
--- 目标库 : lc_recommend  (本地 MySQL 8.0)
--- 用途   : 客户档案 / 投资目标 / 持仓 / 行为事件 的唯一权威存储。
---          理财经理查询客户数据时, 直接查这里的表即可。
---          v0.9.0 起还包含: manager (登录账号) / admin_audit (管理操作审计)。
---
--- 设计说明
---   1. 与 products.json(产品库) 分离: 产品是"静态知识库 + 定时同步",
---      客户是"交易/行为数据", 两者生命周期不同, 因此独立 schema。
---   2. 一对多关系拆表 (goal / holding), 便于按目标或按产品反查客户,
---      例如 "哪些客户持有 X 产品" 或 "哪些客户目标是教育金"。
---   3. 行为事件表保留 product_ids / payload 两个 JSON 列, 用来承载
---      compare(多产品) 等变长结构，单产品事件走 product_id 列建索引。
---   4. 所有表 InnoDB + utf8mb4, 支持中文客户名与事务。
---
--- 幂等: 全部 IF NOT EXISTS, 可重复执行。
--- 执行: python3 scripts/build_customer_db.py --init
 -- ============================================================================
 
 CREATE DATABASE IF NOT EXISTS `lc_recommend`
@@ -106,9 +89,6 @@ CREATE TABLE IF NOT EXISTS `behavior_event` (
 
 -- ---------------------------------------------------------------------------
 -- 5. 推荐审计日志 — 每次推荐结果(含理由/合规结论/组合)落库, 供审计与回溯
---    故意不加 FK 到 customer: 推荐日志的 user_id 可能是联调/演示用的临时
---    客户号, 不一定存在于 customer 表; 强制 FK 会让这类推荐写入失败, 反而
---    让审计漏记。完整性由应用层保证 (写入失败不阻塞推荐, 仅告警)。
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `recommendation_log` (
   `id`                 BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -134,17 +114,6 @@ CREATE TABLE IF NOT EXISTS `recommendation_log` (
 
 -- ---------------------------------------------------------------------------
 -- 6. 理财经理账号 (v0.9.0) — 登录用
---    · 只存 PBKDF2-SHA256 口令哈希, 绝不存明文 (tools/auth.hash_password);
---    · 一个工号对应一位经理, 客户档案的 manager_id 指向它 —— 行级数据权限
---      ("经理只能看到自己名下客户") 就建立在 customer.manager_id = 登录工号 上。
---    · v0.9.1 起**权限也在这张表里**: customer_scope (能看哪些客户) /
---      can_manage_products (能否管产品库) / can_manage_rules (能否改合规规则库)。
---      role 只是建号时的权限模板, 判定一律读这几列 ——
---      改权限就是改数据, 立即生效, 不用改代码。
---    · can_manage_rules 自 v0.10.0 起**只有 admin 生效**(见 tools/auth.can_edit_rules):
---      管理员对该列显式置 0 可"冻结规则编辑", 但对非管理员置 1 不生效, 一律按 0 处理。
---    · 不做自助注册: 账号由管理员用 scripts/manage_managers.py 下发
---      (建号 add / 改密 passwd / 改权限 perm)。
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `manager` (
   `manager_id`    VARCHAR(16)  NOT NULL                 COMMENT '理财经理工号(登录名)',
@@ -163,10 +132,7 @@ CREATE TABLE IF NOT EXISTS `manager` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='理财经理账号';
 
 -- ---------------------------------------------------------------------------
--- 7. 管理操作审计 (v0.9.0) — 谁在什么时候动了产品库
---    reload / sync / rollback / import 都是破坏性操作, 必须能回答"是谁改的"。
---    与 recommendation_log 分工不同: 那张是"给客户出了什么方案",
---    这张是"谁改了系统"。应用层写入失败不阻塞操作本身 (仅告警)。
+-- 7. 管理操作审计
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `admin_audit` (
   `id`         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -202,20 +168,7 @@ FROM `customer` c
 WHERE c.`status` = 1;
 
 -- ---------------------------------------------------------------------------
--- 9. 合规规则库 (v0.10.0) — 规则可编辑, 但判定逻辑不可编辑
---    · 架构: **骨架(skeleton) + 参数(params)** 两段式。
---      骨架是 Python 里的白名单函数(tools/rule_skeletons.py), 决定"怎么判";
---      参数是本表里的 JSON, 决定"阈值多少" —— 例如
---          {"max_risk_num": 3, "min_hold_days": 30, "banned_words": [...]}
---      这样产品经理能调阈值, 但**拼不出语义错误的条件表达式**, 因为根本没有表达式。
---    · builtin=1 的 5 条内置规则(RISK_MATCH / CONSERVATIVE_PROTECTION /
---      LIQUIDITY_MATCH / CONCENTRATION_LIMIT / NO_GUARANTEE)
---      **只能禁用(enabled=0), 不能删除** —— 防止把合规闸门删空。
---    · 本表为空时, 服务启动会自动播种内置 5 条 (config: LC_RULE_SEED_IF_EMPTY);
---      连不上库或读不出可用规则时, 回落到代码里的内置规则并**显式标注降级**
---      (runtime_mode.rules.source = builtin-fallback / builtin-empty-guard)。
---    · 编辑权限只有管理员: role='admin' 且 can_manage_rules=1
---      (tools/auth.can_edit_rules)。
+-- 9. 合规规则库 — 规则可编辑, 但判定逻辑不可编辑
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `compliance_rule` (
   `rule_id`         VARCHAR(48)  NOT NULL                  COMMENT '规则标识(内置沿用 RISK_MATCH 等原名)',
@@ -238,10 +191,4 @@ CREATE TABLE IF NOT EXISTS `compliance_rule` (
   KEY `idx_rule_enabled` (`enabled`),
   KEY `idx_rule_skeleton` (`skeleton`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='合规规则库(骨架固定,参数可编辑)';
-
--- 老库升级备注: MySQL 8.0 无 "ADD COLUMN IF NOT EXISTS", 重复执行会报 1060,
--- 可忽略。应用层启动时也会按 tools/auth.MySQLManagerStore._ADDED_COLUMNS 幂等补列。
---   ALTER TABLE `manager` ADD COLUMN `can_manage_rules` TINYINT NOT NULL DEFAULT 0
---     COMMENT '1=可编辑合规规则库(仅 admin 账号生效, v0.10.0)'
---     AFTER `can_manage_products`;
 

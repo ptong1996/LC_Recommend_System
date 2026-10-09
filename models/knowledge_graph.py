@@ -138,17 +138,7 @@ class KnowledgeGraph:
                 edge.valid_until = now
 
     def shallow_view(self) -> "KnowledgeGraph":
-        """返回一个**不深拷贝**的视图 KG: 共享基础节点/边对象, 但容器独立.
-
-        用于 orchestrator._attach_kg_user —— 每次推荐都要给某个客户挂 USER 节点,
-        原先用 ``deepcopy(self.knowledge_graph)`` 会把 174 节点 / 1004 边整体
-        复制一遍, 是 recommend 主路径上明显的 CPU 浪费 (CODE_REVIEW P2-9).
-
-        安全前提: add_node / add_edge 只往**新容器**里加键 / 追加元素, 不会修改
-        已存在的 GraphNode / GraphEdge 对象 (它们在召回路径上只被读取). 所以
-        共享对象引用不会污染基础图. 若日后有人改 add_node 让它就地修改已存在
-        节点属性, 这条优化就不再安全 —— 届时要么改回 deepcopy, 要么让 add_node
-        显式 copy 再写.
+        """返回一个**不深拷贝**的视图 KG: 共享基础节点/边对象, 但容器独立
         """
         view = KnowledgeGraph()
         view.nodes = dict(self.nodes)                       # 新 dict, 同一批 node 对象

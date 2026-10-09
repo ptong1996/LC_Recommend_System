@@ -21,16 +21,6 @@
     # 一条命令搞定
     python3 scripts/build_customer_db.py --init --seed
 
-数据来源
-- 6 位客户档案: 从 ``tools/data_source.py::MockDataSource`` 迁移 —— 保证与既有
-  演示数据完全一致, 迁移的是"数据从哪来", 不是"数据长什么样"。
-- U001 / U002 行为事件: 同样原样迁移。
-- U003 ~ U006 行为事件: **本次新增**。此前这 4 位客户一条行为都没有, 行为画像
-  (BehaviorProfile) 恒为空, 个性化召回与 risk_tilt 都拿不到信号。补的数据贴合
-  各自画像 (王芳教育+养老、陈明退休前保守、赵磊年轻激进、孙倩极保守应急金)。
-- 持仓金额 / 买入日期 / 归属经理: **本次新增** —— 原先 Mock 只有 product_id 列表,
-  没有金额与时间, 落库后补上以形成可用作查询的持仓明细。
-
 连接参数全部走环境变量 (见 config.CustomerDBConfig / .env 的 LC_MYSQL_*).
 """
 from __future__ import annotations
@@ -57,8 +47,7 @@ from tools.mysql_data_source import build_customer_source             # noqa: E4
 SQL_FILE = ROOT / "scripts" / "init_customer_db.sql"
 PRODUCTS_FILE = ROOT / "data" / "products.json"
 
-
-# 本次补充的数据                                                               #
+                                                              #
 # 归属理财经理: 便于"查我名下的客户"这类查询
 MANAGER_ASSIGNMENT = {
     "U001": "M001", "U002": "M001", "U003": "M001",
@@ -136,10 +125,7 @@ def connect(cfg: CustomerDBConfig, with_db: bool = True):
 
 
 def split_sql(text: str):
-    """按行切 SQL 语句, 正确跳过 ``--`` 行注释.
-
-    注意: **不能**简单按 ``;`` 切 —— 注释里出现分号 (中文说明很常见) 会把
-    半行注释切成一段"看起来像 SQL"的碎片, 报 1064 语法错。
+    """按行切 SQL 语句, 正确跳过 ``--`` 行注释
     """
     stmts, buf = [], []
     for line in text.splitlines():
@@ -183,11 +169,7 @@ def do_init(cfg: CustomerDBConfig) -> None:
 
 
 def do_seed_managers(cfg: CustomerDBConfig, password: str) -> None:
-    """建 ``manager`` 表并写入演示账号 (M001 / M002 / ADMIN001).
-
-    v0.9.0 起没有账号就**谁也登不进来**, 所以建库流程里必须有这一步。
-    口令由调用方提供 (``--manager-password`` 或交互输入) —— 不给就跳过并提示,
-    绝不悄悄用内置默认口令建生产账号。
+    """建 ``manager`` 表并写入演示账号 (M001 / M002 / ADMIN001)
     """
     if not password:
         print("[mgr ] 跳过: 未提供口令。请执行 "
@@ -208,8 +190,7 @@ def do_seed_managers(cfg: CustomerDBConfig, password: str) -> None:
         if store.get(a["manager_id"]):
             existed.append(a["manager_id"])
             continue
-        # 权限位显式传: 建号这一步就把"这张表"写全, 不依赖 upsert 内部的
-        # 角色模板兜底 —— 表里存的是什么, 灌进去的就是什么。
+        # 权限位显式传
         store.upsert(a["manager_id"], password=password,
                      name=a["name"], role=a["role"],
                      customer_scope=a.get("customer_scope"),
@@ -355,9 +336,7 @@ def do_check(cfg: CustomerDBConfig) -> None:
                 cur.execute(f"SELECT COUNT(*) AS n FROM `{t}`")
                 print(f"        {t:18} {cur.fetchone()['n']:>4} 行")
 
-            # 账号与权限表 —— v0.9.1 起权限(customer_scope / can_manage_products)
-            # 就是这张表里的列, 所以校验时必须一并显示, 否则"权限配错了"要等到
-            # 有人抱怨看不到客户才发现。
+            # 账号与权限表
             cur.execute("SELECT manager_id, name, role, status, customer_scope, "
                         "       can_manage_products, last_login_at "
                         "FROM `manager` ORDER BY manager_id")

@@ -1,19 +1,5 @@
 #!/usr/bin/env python3
-"""规则库 v0.10.0 端到端验收 —— 打**真实运行中的服务**, 不用 TestClient.
-
-存在的理由
-    TestClient 走的是进程内 ASGI, 与浏览器实际路径差一层 (真实 HTTP / cookie /
-    未登录 401 / 静态资源)。历史上多次出现"单测全绿但浏览器拿到 404", 都是这一层
-    的差异。所以规则库改完后必须有一次真实 HTTP 的验收。
-
-口令从哪来
-    演示账号的口令在播种时是**随机生成**的, 无从得知; 与其去改库里的口令,
-    不如用应用自己的 ``Authenticator`` 签一个合法会话 —— 验的是"接口的权限
-    闸门", 而不是"口令校验"(后者另有单测覆盖)。改库反而会污染用户数据。
-
-用法
-    python3 scripts/verify_rules_e2e.py [--base http://127.0.0.1:8765]
-"""
+"""规则库"""
 from __future__ import annotations
 
 import argparse
@@ -74,11 +60,6 @@ def http(base: str, method: str, path: str, cookie: str = "",
 
 
 def _conn_factory():
-    """按 .env 的 LC_MYSQL_* 造一个"无参返回连接"的工厂.
-
-    与 api/server.py 的取法不同 (那里复用客户数据源的 ``connect``), 但等价 ——
-    这里刻意不复用, 免得为了签个 token 把整个客户数据源拉起来。
-    """
     import pymysql
 
     def connect():

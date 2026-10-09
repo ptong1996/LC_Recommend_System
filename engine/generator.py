@@ -18,17 +18,11 @@ from tools.local_data_source import describe_return
 
 log = logging.getLogger("lc_recommend_system.engine.generator")
 
-# 话术并发生成的并发度.
-# 为什么是 4 而不是"有多少条就铺多少": 服务商对 QPS 有配额, 一次铺 5+ 条容易撞 429,
-# 撞了反而要退避重试, 更慢. 4 在"省时间"和"不触发限流"之间比较稳.
+# 话术并发生成的并发度
 MAX_CONCURRENT_REASONS = 4
 
 
-# 推荐理由的**来源标记** —— 挂在每条 recommendation 的 source 字段上.
-#
-# 存在的理由: 链路上其实有三层降级 (没接模型 / 模型调用失败 / 模型输出无法解析),
-# 而三层产出的文字与真模型写的**在界面上完全没法区分**. 产品经理拿着降级话术
-# 去对客户讲, 自己却不知道 —— 这是合规风险, 所以必须逐条标出来.
+# 推荐理由的**来源标记** —— 挂在每条 recommendation 的 source 字段上
 SOURCE_LIVE     = "llm"           # 真模型生成
 SOURCE_FALLBACK = "llm_fallback"  # 模型调用失败, 已回退兜底话术
 SOURCE_MOCK     = "mock"          # 压根没接真模型 (缺 key / 单测环境)
@@ -93,16 +87,12 @@ class RecommendationGenerator:
                 fallback["source_error"] = f"llm_json_parse_failed: {str(e)[:200]}"
             return fallback
 
-        # 确保话术含法定披露语 —— LLM 不会主动写, 由 generator 兜底补齐.
-        # 合规层 (compliance_agent.REQUIRED_DISCLOSURES) 会校验这两条是否在话术里,
-        # 缺了就拦; 这里补上后正常推荐不会被空拦.
+        # 确保话术含法定披露语 —— LLM 不会主动写, 由 generator 兜底补齐
         _DISCLOSURE_FULL = "理财有风险，投资需谨慎；过往业绩不代表未来表现"
         _rd = str(out.get("risk_disclosure") or "")
         if "理财有风险，投资需谨慎" not in _rd or "过往业绩不代表未来表现" not in _rd:
             out["risk_disclosure"] = (_rd + "；" + _DISCLOSURE_FULL).lstrip("；") if _rd else _DISCLOSURE_FULL
 
-        # 顺序要紧: 先判"压根没接真模型", 再判"接了但这次失败".
-        # 反过来的话, 缺 key 场景会被误报成"降级"(实际是全程 mock).
         if not live:
             out["source"] = SOURCE_MOCK
         elif degraded:
@@ -114,19 +104,7 @@ class RecommendationGenerator:
 
     def generate_batch(self, products: List[Dict], user_context: Dict,
                        market_context: Dict) -> List[Dict]:
-        """批量生成推荐理由 —— **并发**跑.
-
-        为什么并发: 每条话术是一次独立的 chat 调用(实测单条约 3.5s), 串行 5 条就是
-        ~17s, 在"用户点一次推荐"的总时长里占了很大一块. 并发后总耗时回落到**最慢
-        的那一条**, 而不是各条之和. 这是 2026-09-16 "一直卡在推荐中"的第二处耗时源
-        (第一处是精排 prompt 里的无用 reasons, 见 matching_agent._llm_rerank).
-
-        ⚠️ 线程安全前提: 每个线程读完自己那次 chat 的降级标记才算数, 所以
-        OpenAIClient 的 last_chat_degraded / last_chat_error 必须是**线程局部**的
-        (已改). 若哪天把它改回普通实例属性, 这里并发就会出现"降级了却标成正常"。
-
-        返回顺序与入参 products **严格一一对应** —— 调用方是按
-        ``product["recommendation"] = reasons[i]`` 回填的.
+        """批量生成推荐理由 —— **并发**跑
         """
         items = list(products)
         if not items:
@@ -145,11 +123,7 @@ class RecommendationGenerator:
 
     def _safe_generate(self, product: Dict, user_context: Dict,
                        market_context: Dict) -> Dict:
-        """单条生成的兜底包装.
-
-        并发之后, 一条出问题不再能"把整批带下去"(串行时异常会直接冒到 orchestrator
-        变成 500). 这里就地降级成规则话术并标记 source=rule —— 宁可这一条是模板写的
-        且明确标出来, 也不要让用户拿不到任何推荐.
+        """单条生成的兜底包装
         """
         try:
             return self.generate(product, user_context, market_context)
@@ -162,10 +136,7 @@ class RecommendationGenerator:
             return out
 
     def _build_prompt(self, product: Dict, user: Dict, market: Dict) -> str:
-        # 收益必须带上展示口径, 且**缺数据时如实说"未提供"** ——
-        # 原先写的是 ``product.get('annualized_return_1y') or 0``, 于是
-        # "没有这个周期的数据"在提示词里变成了 0.00%, 模型据此写出
-        # "收益平稳"之类的话术 (P1-1)。
+        # 收益必须带上展示口径
         ret, period = describe_return(product)
         ret_txt = f"{ret:.2%}" if ret is not None else "未提供"
         dd = product.get("max_drawdown_1y")
@@ -201,7 +172,6 @@ class RecommendationGenerator:
         if isinstance(dd, (int, float)):
             detail_bits.append(f"区间最大回撤{dd:.2%}")
         return {
-            # 等级缺失时不要假称 PR2 —— 那是把"未知"说成了"稳健型"
             "summary": f"该产品风险等级{product.get('risk_level') or '未提供'}，符合您的风险偏好",
             "detail": "，".join(detail_bits) or "该产品暂未提供区间业绩数据",
             "risk_disclosure": "理财有风险，投资需谨慎。过往业绩不代表未来表现。",

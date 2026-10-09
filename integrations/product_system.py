@@ -1,25 +1,5 @@
 # _*_ coding : utf-8 _*_
-"""产品系统接口适配层 — 从"产品系统"拉取产品数据.
-
-背景
-产品库目前由业务导出的 Excel 一次性建成 (scripts/build_product_library.py).
-后续要改成**每日从产品系统接口拉取**, 自动更新本地产品库.
-
-但接口细节 (地址/鉴权/字段名/分页方式) 还没定. 所以这里做的是**适配层**:
-
-    BaseProductSystemClient          ← 契约 (fetch_products 返回原始记录列表)
-      ├─ HttpProductSystemClient     ← 通用 REST 客户端 (地址/鉴权/分页全可配)
-      ├─ FileProductSystemClient     ← 本地文件 (xlsx/csv/json), 接口没通时的过渡方案
-      └─ MockProductSystemClient     ← 联调/单测用的假数据
-
-接口定下来之后, 通常**不需要改任何代码** —— 只需要:
-    1. 在 config.py / 环境变量里填 LC_PS_BASE_URL、LC_PS_PATH、鉴权方式;
-    2. 若上游字段名与本地不一致, 在 LC_PS_FIELD_MAP 或 FIELD_ALIASES 里补别名.
-
-返回的记录是"原始上游记录"(dict), 字段归一化交给 tools/product_schema.py, 本层
-不关心业务口径 —— 职责边界清晰.
-
-环境变量 (见 config.ProductSystemConfig)
+"""产品系统接口适配层 — 从产品系统拉取产品数据
     LC_PS_ENABLED        1/0            是否启用自动同步
     LC_PS_PROVIDER       http|file|mock
     LC_PS_BASE_URL       https://xxx    产品系统地址
@@ -96,18 +76,7 @@ class BaseProductSystemClient(ABC):
 
 # 1. 通用 HTTP 客户端                                                          #
 class HttpProductSystemClient(BaseProductSystemClient):
-    """通用 REST 客户端 — 地址/鉴权/分页/响应路径全部可配.
-
-    默认假定一个很常见的形态::
-
-        GET {base_url}{path}?page=1&page_size=500
-        Authorization: Bearer <token>
-        →
-        {"code": 0, "data": {"list": [ {...}, {...} ] }}
-
-    其中记录数组的位置由 ``records_path`` 指定 ("data.list"); 传空字符串则要求
-    响应体本身就是数组. 分页靠"返回条数 < page_size 即停止"判断, 同时受
-    ``max_pages`` 保护.
+    """通用 REST 客户端 — 地址/鉴权/分页/响应路径全部可配
     """
 
     kind = "http"
@@ -230,7 +199,7 @@ class HttpProductSystemClient(BaseProductSystemClient):
 
     @staticmethod
     def extract_records(payload: Any, records_path: str) -> List[Dict]:
-        """从响应体里挖出记录数组.
+        """从响应体里挖出记录数组
 
         支持:
             1) 响应本身就是数组                       → records_path=""
@@ -301,11 +270,7 @@ class HttpProductSystemClient(BaseProductSystemClient):
 
 # 2. 本地文件客户端 (接口没通时的过渡方案)                                       #
 class FileProductSystemClient(BaseProductSystemClient):
-    """从本地文件取数 — 支持 .xlsx / .csv / .json.
-
-    xlsx 复用 ``scripts/build_product_library.py`` 的列位映射 (业务现用的统计表
-    格式), csv/json 则按字段名直读. 这样在产品系统接口还没开通之前, 运维只要把
-    每天导出的表丢到约定目录, 定时任务就能照常跑通整条链路.
+    """从本地文件取数 — 支持 .xlsx / .csv / .json
     """
 
     kind = "file"

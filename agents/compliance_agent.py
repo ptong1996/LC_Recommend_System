@@ -62,14 +62,6 @@ class ComplianceAgent(BaseAgent):
 
     def screen_texts(self, products: List[Dict]) -> Tuple[List[Dict], List[Dict]]:
         """对**已生成话术**的产品做一次话术合规复审 → (保留, 拦截).
-
-        为什么必须在 pipeline 之外再补一道: 话术由 generator 在 pipeline
-        **跑完之后**才生成 (见 ``orchestrator.recommend`` 步骤 2), 而 pipeline 里的
-        ``compliance_check`` 只看得到规则维度. 不补这道, 违规话术会直接进最终结果 ——
-        v0.8.2 之前的真实状态正是如此: 本 agent 读 ``product["reason"]``, 而话术写在
-        ``product["recommendation"]``, 字段名错位导致 FORBIDDEN_PHRASES 与规则
-        ``NO_GUARANTEE`` **一条都不触发**. 所以"检查类功能"必须靠用例证明它在工作,
-        不能靠读代码判断 (见 tests/test_compliance_text.py).
         """
         issues = self._check_recommendation_text(products)
         bad = {i["product_id"] for i in issues}
@@ -125,14 +117,7 @@ class ComplianceAgent(BaseAgent):
         warnings:   List[Dict] = []
         approved:   List[Dict] = []
 
-        # --- 空规则集硬兜底: 一条启用规则都没有 = 推荐完全不设防 ---
-        # evaluate_all() 在规则集为空时返回 [], 而 has_blocking_violation([]) 恒为
-        # False → 全部候选**静默放行**。两种触发场景都很现实:
-        #   ① 运维在规则库里把 5 条内置规则全部禁用;
-        #   ② 规则库降级到"空守卫"(库空 / 规则全认不出来) 且兜底规则没挂上。
-        # 合规闸门的默认动作必须是**拒绝**(fail-closed): 宁可本次不给推荐,
-        # 也不能在"没有任何规则把关"的状态下把产品推给客户。
-        # (这条与"规则热更新空窗"是两回事: 那个用 replace_all 原子换引用解决。)
+        # 空规则集硬兜底
         if getattr(self.rule_engine, "enabled_count", 0) == 0:
             log.error("合规规则引擎中没有启用规则 — 按 fail-closed 阻断全部 %d 个候选",
                       len(ranked_products))
@@ -165,17 +150,11 @@ class ComplianceAgent(BaseAgent):
             )
 
         # --- 推断应急资金需求 (LIQUIDITY_MATCH 规则依赖) ---
-        # 原先 _build_rule_context 的 has_emergency_need 恒为 False (调用方
-        # 从未传), 导致"应急客户不应被推荐长锁定期产品"这条警告**永不触发**.
-        # 现在从意图 + 画像 + 原始 query 三处推断: 任一处表达应急需求即命中.
+        # 从意图 + 画像 + 原始 query 三处推断: 任一处表达应急需求即命中.
         intent = context.shared_state.get("intent", {})
         has_emergency = self._infer_emergency_need(intent, user_profile)
 
         # --- 估算单一产品占比 (CONCENTRATION_LIMIT 规则依赖) ---
-        # 原先 product.get("ratio", 0.1) 恒为 0.1 (产品没有 ratio 字段),
-        # 导致"单一产品占比不超过 30%"恒通过. 真实占比要等 portfolio 算出
-        # 权重才知道, 而 compliance 跑在 portfolio 之前 —— 这里用"候选数
-        # 均分"做预警: 只推 1 个产品时占比 100% 触发警告, 多个则均分.
         # 精确占比以 portfolio 为准 (此处仅 WARNING, 不阻断).
         est_ratio = 1.0 / max(len(ranked_products), 1)
 
@@ -258,7 +237,6 @@ class ComplianceAgent(BaseAgent):
 
         LIQUIDITY_MATCH 规则依赖此信号: 有应急需求却推荐锁定期 > 30 天的产品,
         应给出警告. 原先这个字段恒为 False (调用方没传), 导致该规则永不触发
-        (CODE_REVIEW P1-6, "看起来生效实则空转"的典型).
         """
         goal = str(intent.get("investment_goal") or "").lower()
         if goal == "emergency_fund":
@@ -277,15 +255,6 @@ class ComplianceAgent(BaseAgent):
                             has_emergency_need: bool = False,
                             recommended_ratio: float = 0.1) -> Dict:
         """拼接规则上下文 — input 缺字段时自动回查 data_source.
-
-        风险等级优先级: 本次评估的 ``final_risk_level`` > 画像 ``risk_level``。
-        注: 自 v0.11.1 起 ``final_risk_level`` 已**不会**被客户口述抬高
-        (见 ``agents/risk_agent.py`` 的适当性约束——客户自述只能向下收紧),
-        所以这里拿到的是"官方测评 + 向下约束"的结果, 不再是"说一句高收益就放宽"。
-
-        ``has_emergency_need`` / ``recommended_ratio`` 由 execute 推断后传入
-        (见上方 _infer_emergency_need 与占比估算), 让 LIQUIDITY_MATCH /
-        CONCENTRATION_LIMIT 两条 WARNING 规则真正能触发, 而不是恒通过.
         """
         # 不显式给 "PR2": 两者都缺时走 DEFAULT_LEVEL (最严档), 不能把
         # "没做过风险评估"变成"可以买中等风险产品"
@@ -341,13 +310,7 @@ class ComplianceAgent(BaseAgent):
             return {}
 
     def forbidden_words(self) -> List[str]:
-        """禁用话术词表 = 内置红线 ∪ 规则库 NO_GUARANTEE 的 ``forbidden_words``.
-
-        为什么取**并集**而不是二选一 (v0.11.1 / P1-2):
-          · 只用类常量 ``FORBIDDEN_PHRASES`` → 管理员在「🛡 合规规则库」里把词表
-            改严**完全不生效**, 界面还显示保存成功 —— "改了规则 ≠ 设了防";
-          · 只用规则库参数 → 万一那条规则被禁用或被删, 保本话术红线就凭空消失。
-        并集两头都保住: 配置能生效, 且红线不因改配置而丢。
+        """禁用话术词表 = 内置红线 ∪ 规则库 NO_GUARANTEE 的 ``forbidden_words``
         """
         words = list(self.FORBIDDEN_PHRASES)
         try:

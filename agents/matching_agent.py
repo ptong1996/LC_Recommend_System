@@ -75,8 +75,7 @@ class MatchingAgent(BaseAgent):
         # === 1. 多路召回 ===
         semantic_results = self._semantic_recall(intent, risk_assessment)
         # 语义召回是否降级 —— **紧接着**读, 因为后面精排还会调 chat (那是另一套
-        # 标记), 而任何一次新的 embed 都会复位这个标记。线程局部存储保证并发下
-        # 不会读到别人的结果 (与 last_chat_degraded 同款)。
+        # 标记), 而任何一次新的 embed 都会复位这个标记。线程局部存储保证并发下不会读到别人的结果 (与 last_chat_degraded 同款)。
         semantic_degraded = bool(getattr(self.llm_client, "last_embed_degraded", False))
         semantic_error = str(getattr(self.llm_client, "last_embed_error", "") or "")
         kg_results      = self._graph_recall(intent, risk_assessment)
@@ -362,14 +361,7 @@ class MatchingAgent(BaseAgent):
         # (2026-09-18 性能优化: 候选 40 → 18)
         candidate_info = "\n".join(_line(c) for c in candidates[:18])
 
-        # ⚠️ 精排 prompt **不要**让模型给每个候选写理由.
-        #
-        # 这里只需要排名, 而"给候选各写一句理由"会把输出从 ~600 字符顶到
-        # ~3000 字符 —— 2026-09-16 对照实验实测:
-        #     40候选 + reasons = 45.8s      40候选 + 仅ids = 10.6s
-        # 输出 token 是自回归逐个生成的, 多写的字全是实打实的等待时间.
-        # 更早的版本确实要求过 reasons, 但下游从来只读 ranked_ids —— 那段输出
-        # 从头到尾没人用. 这正是"推荐一直卡在推荐中"的主因之一.
+        # ⚠️ 精排 prompt **不要**让模型给每个候选写理由
         messages = [
             LLMMessage(role="system", content="""你是理财产品排序专家。根据客户需求和风险约束，对候选产品进行排序。
 候选行格式: 产品代码 | 分类 | 风险档位 | 开放方式 | 最短持有天数 | 近1年年化 | 近1年最大回撤 | 名称 | 召回通道
@@ -414,8 +406,7 @@ class MatchingAgent(BaseAgent):
         "returns", "drawdowns", "win_rates", "recovery_days",
         "asset_allocation", "annualized_return_1y", "max_drawdown_1y",
         "win_rate_1y", "inception_date", "tags",
-        # 收益的展示口径 (m12/ytd/since…) —— 必须跟着收益一起走, 否则
-        # "近1年"的标签会贴到"今年以来"的数字上 (P1-1)
+        # 收益的展示口径
         "display_period",
     )
 
@@ -430,24 +421,18 @@ class MatchingAgent(BaseAgent):
         card.setdefault("liquidity", detail.get("liquidity", "T1"))
         card.setdefault("is_principal_guaranteed",
                         detail.get("is_principal_guaranteed", False))
-        # 缺字段时按 models.risk_level.risk_num 兜底 —— 拿不到等级就取最严档 PR1(=1),
-        # 而不是硬编码 3: "不知道客户能承受多少"只能向下收, 不能当成中等风险放宽。
+        # 缺字段时按 models.risk_level.risk_num 兜底
         card["risk_level_num"] = detail.get(
             "risk_level_num", risk_num(detail.get("risk_level")))
-        # 缺数据保持 None —— **不要**填 0: 前端会把它渲染成 0.00%,
-        # 客户读到的"不赚不赔"是假的, 真相是"该产品没有这个周期的数据"(P1-1)。
-        # 前端 pct() 收到 null 会显示 "—", 那才是正确语义。
         card["annualized_return_1y"] = detail.get("annualized_return_1y")
         card["max_drawdown_1y"] = detail.get("max_drawdown_1y")
-        # 展示口径: 近1年 / 今年以来 / 成立以来 —— 与收益数字必须同进同出
+        # 展示口径: 近1年 / 今年以来 / 成立以来
         card["display_period"] = detail.get("display_period")
         card["issuer"] = detail.get("issuer")
         card["rank"] = rank
         card["score"] = score
         card["channels"] = channels
-        # 话术由 orchestrator 在 pipeline 之后调 generator 回填。字段名必须是
-        # recommendation —— ComplianceAgent 也按这个名字取话术做违规词审查;
-        # 曾经这里是 reason, 与生成侧字段错位, 导致话术合规**整条链路空转**.
+        # 话术由 orchestrator 在 pipeline 之后调 generator 回填
         card["recommendation"] = {}
         return card
 

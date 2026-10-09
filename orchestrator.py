@@ -159,7 +159,7 @@ class RecommendationOrchestrator:
                 **(extra_context or {}),
             },
         )
-        # 把 behavior_profile 注入 shared_state (matching agent 会读)
+        # behavior_profile 注入 shared_state (matching agent 会读)
         context.shared_state["behavior_profile"] = (
             behavior_profile.to_dict() if behavior_profile else None
         )
@@ -199,10 +199,8 @@ class RecommendationOrchestrator:
                 result.total_time_ms = (time.time() - start_time) * 1000
                 return result
 
-        # 语义召回是否降级 —— 从 matching agent 的产出里取 (2026-09-17 P1-1)。
+        # 语义召回是否降级 —— 从 matching agent 的产出里取。
         # 退回哈希词袋向量时, 语义通道的排序是无意义的, 但它仍以 0.40 的权重
-        # 混进最终推荐 —— 经理看到的 5 只产品, 召回依据其实已经失效。所以必须
-        # 把这件事带到响应里, 由界面显式提示。
         _matched = context.shared_state.get("matched_products") or {}
         if isinstance(_matched, dict) and _matched.get("semantic_degraded"):
             result.semantic_source = "degraded"
@@ -217,10 +215,6 @@ class RecommendationOrchestrator:
                 product["recommendation"] = reasons[i] if i < len(reasons) else {}
 
             # === 2.b 话术合规复审 (顺序要紧) ===
-            # 话术到这一步才存在, 而 pipeline 里的 compliance_check 已经跑完了 ——
-            # 不复审的话, 模型写的"保证收益""稳赚不赔"会原样落到客户经理手里.
-            # 曾经这里读的/写的字段名不一致 (reason vs recommendation), 这条检查
-            # 整整空转了一个版本, 所以补了端到端用例守着 (tests/test_compliance_text.py).
             approved, text_blocked = self.compliance_agent.screen_texts(approved)
             compliance_result["approved_products"] = approved
             if text_blocked:
@@ -232,8 +226,7 @@ class RecommendationOrchestrator:
                     + [
                         {
                             "product_id": b["product_id"],
-                            # screen_texts 的 violations 可能是字符串(红线词)或
-                            # 字典(缺失法定披露) —— 两种情况统一成扁平结构给前端
+                            # screen_texts 的 violations 可能是字符串(红线词)或字典(缺失法定披露)
                             "issue": (v["message"] if isinstance(v, dict) else v),
                             "severity": (v.get("severity", "block") if isinstance(v, dict) else "block"),
                             **({"rule": v["rule"]} if isinstance(v, dict) else {}),
@@ -274,16 +267,10 @@ class RecommendationOrchestrator:
                          user_id: str,
                          behavior: Optional[BehaviorProfile]) -> KnowledgeGraph:
         """复制基础 KG, 加上 USER 节点 + 行为相关边.
-
         返回的新 KG 可被 MatchingAgent 和前端 for that user 单独使用.
         """
         if self.knowledge_graph is None:
             return None
-        # 用浅拷贝视图代替 deepcopy: 共享基础节点/边对象, 但容器独立 ——
-        # add_node / add_edge 只往新容器里加键 / 追加元素, 不修改已存在的
-        # GraphNode / GraphEdge 对象 (它们在召回路径上只被读取), 所以不会
-        # 污染基础图. 原先 deepcopy 会把 174 节点 / 1004 边整体复制一遍,
-        # 是 recommend 主路径上明显的 CPU 浪费 (CODE_REVIEW P2-9).
         user_kg = self.knowledge_graph.shallow_view()
 
         # 1) 加 USER 节点 (基于用户画像)

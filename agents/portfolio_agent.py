@@ -163,10 +163,7 @@ class PortfolioAgent(BaseAgent):
 
     @staticmethod
     def _bucketize(products: List[Dict]) -> Dict[str, List[Dict]]:
-        """把产品按"风险档位 + 产品分类"分桶.
-
-        v0.6 调整: 产品库以 PR1~PR3 的银行理财为主, 单看风险档位会导致
-        growth 桶为空 (PR3 也 ≤ "balanced" 的传统阈值). 所以改为:
+        """把产品按"风险档位 + 产品分类"分桶
             stable   ← 现金管理类 / PR1          (随时可取, 几乎不波动)
             growth   ← 混合类·权益类 / PR3       (有权益敞口)
             balanced ← 其余 (固收为主, PR2)
@@ -241,10 +238,6 @@ class PortfolioAgent(BaseAgent):
         for h in holdings:
             h["weight"] = round(h["weight"] / total, 4)
 
-        # === 归一化后再次校验集中度 (避免归一化放大已截断权重, 突破发行人上限) ===
-        # 复用上方发行人集中度的 greedy clip: 归一化会把被单产品上限/集中度夹缩过的
-        # 权重重新放大, 可能把某发行人占比再次推过 max_issuer_share; 这里再夹一次。
-        # clip 后**不再**二次归一化 —— 允许 sum ≤ 1 (防御性缓冲, 不强行凑满 100%)。
         constraints.append("归一化后再次校验集中度")
         issuer_share = defaultdict(float)
         for h in holdings:

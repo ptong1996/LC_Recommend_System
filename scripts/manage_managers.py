@@ -5,36 +5,6 @@
 用法
     # 查看现有账号 (不回显口令哈希)
     python3 scripts/manage_managers.py list
-
-    # 建一批初始账号 (M001/M002 理财经理 + ADMIN001 管理员), 口令交互输入
-    python3 scripts/manage_managers.py init
-
-    # 新增 / 改密 / 停用 / 启用 / 删除
-    python3 scripts/manage_managers.py add --id M003 --name 王经理
-    python3 scripts/manage_managers.py passwd --id M001
-    python3 scripts/manage_managers.py disable --id M003
-    python3 scripts/manage_managers.py enable  --id M003
-    python3 scripts/manage_managers.py delete  --id M003
-
-    # 改权限 (v0.9.1: 权限是 manager 表里的数据, 改完立即生效, 无需重新登录)
-    python3 scripts/manage_managers.py perm --id M003 --scope all
-    python3 scripts/manage_managers.py perm --id M003 --manage-products
-    python3 scripts/manage_managers.py perm --id M003 --scope self --no-manage-products
-    python3 scripts/manage_managers.py perm --id M003 --manage-rules   # 只给规则库权限
-    #   建号时也可直接指定
-    python3 scripts/manage_managers.py add --id M004 --name 赵经理 --scope all
-
-    # 非交互 (脚本/初始化用)。注意: 口令会进 shell 历史, 生产建议交互输入
-    python3 scripts/manage_managers.py passwd --id M001 --password 'Xx@123456'
-
-账号库选哪个
-    默认 ``--store auto``: 客户库 (MySQL) 连得上就写 MySQL 的 ``manager`` 表
-    (生产形态); 连不上回退 ``data/managers.json`` (演示/离线)。
-    **生产环境请确认输出里是「MySQL」而不是「本地文件」** —— 否则服务重启后
-    账号库与服务用的不是同一份。
-
-为什么不做"注册"接口: 理财经理账号应由管理员/人事系统下发, 开放自助注册等于
-把客户数据的入口交给任何人。所以这里只有一个需要服务器访问权限的 CLI。
 """
 from __future__ import annotations
 
@@ -142,11 +112,7 @@ def cmd_init(store, args) -> int:
 
 
 def _rule_perm_guard(role: str, manage_rules) -> int:
-    """规则库权限只对管理员有意义 —— 给非管理员打开是**无效配置**, 当场拦下.
-
-    判定口径是 ``tools.auth.can_edit_rules`` (role=admin **且** 权限位为 1)。
-    允许把它设成 1 而不给管理员角色, 会造出一个"权限显示已开、实际进不去"
-    的谜题 —— 这类"设置看起来生效了其实没有"的东西最费时间。
+    """规则库权限只对管理员有意义 —— 给非管理员打开是**无效配置**, 当场拦下
     """
     if manage_rules and str(role) != ROLE_ADMIN:
         print(f"✗ 规则库编辑权仅管理员可用 —— {role} 账号即使置 1, "

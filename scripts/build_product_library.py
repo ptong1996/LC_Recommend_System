@@ -7,21 +7,6 @@
         --sheet 已确认净值
 
     python scripts/build_product_library.py --dry-run     # 先看变更清单, 不写库
-
-定位
-本脚本只做两件事: **读表** (委托 ``tools/excel_import``, 表头自适应) 和
-**把结果交给落库内核** (``tools/product_sync.ProductSyncService.ingest``)。
-字段口径 (风险等级 / 最短持有期 / 流动性 / 分类 / 系列拆分 / 基准区间 / 脏数据校验)
-与"从产品系统接口每日同步"走的是**同一份代码** —— 所以不会出现
-"Excel 建库一个口径、接口同步另一个口径"的漂移 (这正是本脚本存在的意义)。
-
-与界面「📥 导入产品库」的关系
-两条路是同一个内核: 界面走 ``POST /api/products/import`` → ``CatalogManager.import_products``
-→ ``ingest``; 本脚本直接 → ``ingest``。差别只有: 脚本跑完不会重建服务的 KG / 向量库
-(服务端下一次请求会自己检测 ``catalog_version`` 变化并重挂, 或显式调
-``POST /api/products/reload``)。
-
-⚠️ 数据来源为业务提供的已确认净值统计表, 仅用于系统演示与内部展业辅助.
 """
 from __future__ import annotations
 
@@ -117,8 +102,7 @@ def main() -> None:
         source_file=os.path.basename(args.xlsx),
         source_sheet=res.sheet,
         data_date=res.data_date,
-        # 命令行建库的语义是"这张表就是全量" → 表里没有的按停售处理;
-        # 想要"只增补、不动其余"就加 --keep-missing (界面导入的默认口径)
+        # 命令行建库的语义
         missing_policy="keep" if args.keep_missing else "deactivate",
     )
     _print_report(report, args.out)

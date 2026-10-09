@@ -1,16 +1,5 @@
 # _*_ coding : utf-8 _*_
-"""登录 / 登出 / 当前身份 / 改口令.
-
-这是 v0.9.0 新增的**唯一公开写接口**, 所以它自己必须防爆破:
-    · 口令比对用 PBKDF2 + 常数时间比较;
-    · 连续失败按 (工号+IP) 锁定 (``tools.auth.LoginThrottle``);
-    · 失败响应**不区分**"工号不存在"与"口令错" —— 否则接口变成工号枚举器;
-    · 成功/失败都写日志 (含 IP), 供安全审计追溯。
-
-token 的两条出口
-    · **HttpOnly Cookie** (``SameSite=Strict``) —— 浏览器用, XSS 偷不走;
-    · **响应体里的 token** —— 命令行/联调/自动化用 ``Authorization: Bearer``。
-    前端只用 Cookie, 不把 token 落到 localStorage。
+"""登录 / 登出 / 当前身份 / 改口令
 """
 from __future__ import annotations
 
@@ -100,7 +89,7 @@ def login(req: LoginRequest, request: Request, response: Response):
     return {
         "ok": True,
         "manager": result.manager,
-        # 浏览器不用它 (走 Cookie), 但脚本/联调需要 → 一并给出
+        # 浏览器不用它 (走 Cookie)
         "token": result.token,
         "expires_at": result.expires_at,
         "permissions": _permissions(result.manager),
@@ -175,11 +164,7 @@ def change_password(req: ChangePasswordRequest, request: Request,
 
 
 def _permissions(manager: dict) -> dict:
-    """当前身份的权限位 —— 前端按钮显隐 / 提示文案都读它.
-
-    v0.9.1 起**直接回账号表里的权限位** (``tools.auth.permissions_of``), 不再按
-    role 推: role 只是建号时的模板, 建完可以单独调整。
-    前端隐藏**只是体验**, 真正的拦截在 ``api/deps.py``。
+    """当前身份的权限位 —— 前端按钮显隐 / 提示文案
     """
     from tools.auth import permissions_of
     return permissions_of(manager)

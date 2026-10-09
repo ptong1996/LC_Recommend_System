@@ -1,45 +1,5 @@
 # _*_ coding : utf-8 _*_
-"""产品库同步 CLI — 从产品系统拉数更新 data/products.json.
-
-用法
-    # 1. 先看看接口通不通 (只拉数不写库)
-    python scripts/sync_products.py health
-
-    # 2. 演练: 只看变更清单, 不落库
-    python scripts/sync_products.py run --dry-run
-
-    # 3. 真跑一次
-    python scripts/sync_products.py run
-
-    # 4. 查看配置 / 最近同步历史 / 备份列表
-    python scripts/sync_products.py status
-    python scripts/sync_products.py backups
-
-    # 5. 出问题回滚
-    python scripts/sync_products.py rollback products-20260916-060010.json
-
-    # 6. 常驻定时 (交给 launchd / supervisor / nohup 托管)
-    python scripts/sync_products.py schedule
-
-    # 7. 接口还没通? 先用每天导出的 Excel 当数据源跑通整条链路
-    python scripts/sync_products.py from-excel ~/Desktop/产品统计.xlsx
-
-配置走环境变量 (见 config.ProductSystemConfig), 最常用的几个:
-
-    LC_PS_PROVIDER=http
-    LC_PS_BASE_URL=https://product-system.example.com
-    LC_PS_PATH=/api/v1/products
-    LC_PS_AUTH_TYPE=bearer
-    LC_PS_AUTH_TOKEN=xxxxx
-    LC_PS_RECORDS_PATH=data.list
-    LC_PS_ENABLED=1                 # 服务内定时同步也打开
-
-配合系统 cron 每日推送 (推荐, 比常驻进程更省心):
-
-    10 6 * * *  cd /path/to/LC_Recommend_System && \
-                /usr/bin/python3 scripts/sync_products.py run >> /var/log/lc_sync.log 2>&1
-
-退出码:  0 成功 / 1 失败 / 3 上游无有效数据 (保持原库不变)
+"""产品库同步 CLI — 从产品系统拉数更新 data/products.json
 """
 from __future__ import annotations
 
@@ -99,10 +59,7 @@ def _print_report(rep, as_json: bool = False) -> None:
 
 
 def _svc(args) -> ProductSyncService:
-    """构造同步服务.
-
-    注意: status / backups / rollback 这些子命令**不需要**能连上产品系统
-    (只看本地库与备份), 所以客户端建不出来时降级成 client=None 而不是报错.
+    """构造同步服务
     """
     cfg = ProductSystemConfig.from_env()
     if args.provider:
