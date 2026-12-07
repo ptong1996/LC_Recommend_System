@@ -2,11 +2,10 @@
 """客户域 MySQL 数据源 — 客户档案 / 投资目标 / 持仓 / 行为事件的权威读取实现.
 
 背景
-v0.7 及以前, 客户档案与行为事件硬编码在 ``tools/data_source.py::MockDataSource``
-的 Python 常量里 —— "换一个客户"要改代码发版, 而且演示数据和真实客户数据在
-代码层面无从区分。
+客户档案与行为事件若硬编码成 Python 常量, "换一个客户"就要改代码发版, 而且
+演示数据和真实客户数据在代码层面无从区分。
 
-v0.8 起客户数据落到本地 MySQL 的**独立 schema** (默认 ``lc_recommend``)::
+因此客户数据落在本地 MySQL 的**独立 schema** (默认 ``lc_recommend``)::
 
     customer          客户档案
     customer_goal     投资目标   (一对多)
@@ -127,7 +126,7 @@ class MySQLDataSource(BaseDataSource):
         self.last_error: str = ""
         self.query_count: int = 0
         self.fallback_count: int = 0
-        # ---- 运行期降级状态 (2026-09-17 生产审查 P1-2) ---- #
+        # ---- 运行期降级状态 ---- #
         # 上面那个 fallback_count 只统计"取数失败过几次", 但**不告诉任何人
         # 现在这一刻是否正在降级** —— 于是可能出现: 库断了, 档案沿用旧缓存、
         # 持仓返回空列表, 而 /api/runtime_mode 仍报 customer_source="mysql",
@@ -277,7 +276,7 @@ class MySQLDataSource(BaseDataSource):
     def connect(self):
         """对外暴露的连接工厂.
 
-        v0.9.0 起账号库 (``manager`` 表) 与操作审计 (``admin_audit`` 表) 也在这
+        账号库 (``manager`` 表) 与操作审计 (``admin_audit`` 表) 也在这
         同一个 schema 里, 它们需要一个"按客户域配置连库"的入口 —— 复用这个方法
         而不是各自再读一遍 ``LC_MYSQL_*``, 免得"客户库改了密码、账号库还连老库"
         这类漂移。
@@ -588,7 +587,7 @@ class MySQLDataSource(BaseDataSource):
     def get_holdings(self, user_id: str, strict: bool = True) -> List[Dict]:
         """持仓明细 (带金额与买入日期) — get_user_profile 只给 product_id 列表.
 
-        ``strict`` 默认 **True** (2026-09-17 生产审查 P1-2 改): 取数失败时
+        ``strict`` 默认 **True**: 取数失败时
         **抛** ``MySQLUnavailableError``, 而不是返回 ``[]``。
 
         为什么把默认改严: 返回 ``[]`` 时界面上的表现是**"该客户没有持仓"** ——
@@ -623,7 +622,7 @@ class MySQLDataSource(BaseDataSource):
                        keyword: Optional[str] = None) -> List[Dict]:
         """理财经理常用检索: 按经理工号 / 姓名或客户号关键字.
 
-        v0.9.0 起这是 **API 层行级数据权限的唯一取数口** ——
+        这是 **API 层行级数据权限的唯一取数口** ——
         ``/api/users`` 通过它把"当前登录经理"传下来, 越权查询在取数阶段就被切断,
         而不是查完再在应用层筛 (那只是把越权数据搬进了内存)。
         客户档案本身是进程内缓存, 所以这里是纯内存过滤, 不是每客户一次查询。
@@ -684,7 +683,7 @@ class MySQLDataSource(BaseDataSource):
         ``database`` (host:port/库名) 与 ``last_error`` 的**详情**只在
         ``full=True`` (管理员) 时给。原因: 这个 dict 会经 ``/api/runtime_mode``
         发到前端, 而普通理财经理也能拿到那份白名单字段 ——
-        2026-09-17 实测 M001 能看到 ``"database": "127.0.0.1:3306/lc_recommend"``,
+        实测 M001 能看到 ``"database": "127.0.0.1:3306/lc_recommend"``,
         属于脱敏漏项 (同源的 ``customer_db`` 早已摘掉, 漏了这一个)。
         库地址对普通经理毫无用处, 对做信息收集的人是材料。
         """

@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <meta name="referrer" content="same-origin" />
 <link rel="icon" type="image/png" href="/static/img/favicon.png?v=1" />
-<link rel="stylesheet" href="/static/style.css?v=45" />
+<link rel="stylesheet" href="/static/style.css?v=47" />
 <script src="/static/vendor/vis-network.min.js?v=45"></script>
 </head>
 <body>
@@ -51,6 +51,8 @@
               title="从产品系统接口拉取最新产品数据（需管理员；未配置 LC_PS_* 时不可用）">🔗 接口同步</button>
       <button id="btn-refresh-products" class="btn-mini" hidden
               title="只重读本地产品库 (不联产品系统，需管理员)">🔄 刷新数据</button>
+      <button id="btn-rollback-products" class="btn-mini btn-warn" hidden
+              title="从历史备份回滚产品库（需管理员；回滚前当前库会另存为 .pre-rollback）">⏪ 回滚备份</button>
       <span class="user-chip" id="user-chip" hidden>
         <span class="uc-name" id="uc-name">—</span>
         <span class="uc-role" id="uc-role"></span>
@@ -191,7 +193,17 @@
               </span>
             </div>
             <div class="kg-note" id="kg-note"></div>
-            <div id="kg-canvas"></div>
+            <div class="kg-stage">
+              <div id="kg-canvas"></div>
+              <!-- 导航: 图谱用 canvas 绘制, 缩放后画布外的节点看不见 —— 右下角小地图
+                   标出当前视口位置(拖动可跳转), 左下角按钮一键回到全景. -->
+              <div class="kg-minimap" id="kg-minimap" hidden>
+                <canvas id="kg-minimap-canvas"></canvas>
+                <span class="kg-minimap-label">全景导航</span>
+              </div>
+              <button class="kg-fit-btn" id="kg-fit-btn" type="button"
+                      title="缩放到能看到全部节点">⤢ 全景</button>
+            </div>
           </div>
           <div class="tab-pane" id="pane-trace">
             <div id="trace-view"><div class="empty">推荐后将显示执行轨迹…</div></div>
@@ -364,6 +376,6 @@
 
   <div class="toast" id="toast"></div>
 </div>
-<script src="/static/app.js?v=45"></script>
+<script src="/static/app.js?v=50"></script>
 </body>
 </html>

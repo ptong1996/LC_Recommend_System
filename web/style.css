@@ -681,12 +681,18 @@ button { font-family: inherit; }
   color: var(--text-secondary);
   display: flex; gap: 8px; align-items: center;
 }
-.lg { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 3px; vertical-align: middle; }
-.lg-line       { background: #ea580c; }
-.lg-series     { background: #db2777; }
-.lg-product    { background: var(--c-product); }
-.lg-concept    { background: var(--c-concept); }
-.lg-user       { background: var(--c-user); }
+/* 图谱图例色块 —— 与画布节点同源同观感.
+   画布节点 = 浅色填充 + **同色系深色描边** (app.js::nodeStyle);
+   图例在 11px 下照搬浅填充会几乎看不见, 所以反过来用**深色实心**表述同一个色相,
+   形状也与画布一致: 产品线=圆角方(六边形近似) / 系列·产品=方框 / 概念=椭圆.
+   ⚠️ 改这里要同步改 app.js 的 COLOR.lineNode / seriesNode / product / concept。 */
+.lg { display: inline-block; width: 11px; height: 11px; margin-right: 3px;
+      vertical-align: middle; box-sizing: border-box;
+      border: 2px solid transparent; background-clip: padding-box; }
+.lg-line       { background-color: #ea580c; border-color: #fed7aa; border-radius: 3px; }
+.lg-series     { background-color: #db2777; border-color: #fbcfe8; border-radius: 2px; }
+.lg-product    { background-color: #0891b2; border-color: #a5f3fc; border-radius: 2px; }
+.lg-concept    { background-color: #6366f1; border-color: #c7d2fe; border-radius: 50%; }
 
 /* 分层图谱的面包屑导航 (产品线 › 系列 › 产品) */
 .kg-crumbs { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; font-size: 12px; }
@@ -835,6 +841,39 @@ button { font-family: inherit; }
   background: var(--bg-soft);
   overflow: auto;
 }
+
+/* 画布舞台 —— 给右下角小地图 / 左下角按钮提供定位参照 */
+.kg-stage { position: relative; }
+
+/* 小地图: 标出"当前视口在全景里的位置". 点/拖它就能跳到图谱别处,
+   解决"放大后画布外的节点看不见、也没有滚动条可拉"的问题。 */
+.kg-minimap {
+  position: absolute; right: 10px; bottom: 10px;
+  width: 168px; height: 118px;
+  background: rgba(255, 255, 255, .92);
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-md);
+  cursor: crosshair; overflow: hidden;
+  /* 小地图只是辅助, 别抢画布拖拽的手势 */
+  touch-action: none;
+}
+.kg-minimap[hidden] { display: none; }
+.kg-minimap canvas { display: block; width: 100%; height: 100%; }
+.kg-minimap-label {
+  position: absolute; left: 6px; bottom: 3px;
+  font-size: 10px; color: var(--text-muted);
+  pointer-events: none; user-select: none;
+}
+
+/* 全景按钮: 缩放迷路时的出口 */
+.kg-fit-btn {
+  position: absolute; left: 10px; bottom: 10px;
+  padding: 4px 9px; font-size: 12px;
+  background: rgba(255, 255, 255, .92);
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  color: var(--text-secondary); cursor: pointer;
+}
+.kg-fit-btn:hover { background: var(--bg-card); color: var(--text-primary); }
 
 /* 图谱加载失败的占位 —— 别把用户丢在一块空画布前面自己猜 */
 .kg-error {

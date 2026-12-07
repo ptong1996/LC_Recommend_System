@@ -33,6 +33,9 @@ function esc(s) {
 }
 const escAttr = esc;
 
+//: 图谱小地图的世界边界与像素映射 —— 每次重画都重算, 节点坐标会随物理演算变化
+let _kgMini = null;
+
 const COLOR = {
   concept:     "#6366f1",
   conceptBg:   "#eef2ff",
@@ -42,10 +45,6 @@ const COLOR = {
   lineNodeBg:  "#fff7ed",
   seriesNode:  "#db2777",
   seriesNodeBg:"#fdf2f8",
-  institution: "#64748b",
-  institutionBg: "#f1f5f9",
-  user:        "#c026d3",
-  userBg:      "#fdf4ff",
   stable:    "#16a34a",
   balanced:  "#0891b2",
   growth:    "#d97706",
@@ -100,13 +99,16 @@ const PERIOD_COLS = [
 ];
 
 // 节点/边配色 ---------------------------------------------------------- //
+// 节点配色: 浅色填充 + **同色系深色描边**.
+// 描边必须用深色 (COLOR.*), 不能用更浅的中间色: 图例 (style.css .lg-*) 展示的是
+// 这个深色, 若描边取浅色, 画布上的节点近乎无色 —— 图例与画布就成了两套观感,
+// 用户会以为"对不上"(实测截图确认过)。
+// highlight 再深一档, 用来区分"当前选中/钻取目标"。
 function nodeStyle(type) {
-  if (type === "product_line") return { color: COLOR.lineNode,   bg: COLOR.lineNodeBg,   border: "#fdba74", shape: "hexagon", size: 34 };
-  if (type === "series")       return { color: COLOR.seriesNode, bg: COLOR.seriesNodeBg, border: "#f9a8d4", shape: "box",     size: 26 };
-  if (type === "concept")      return { color: COLOR.concept,    bg: COLOR.conceptBg,    border: "#a5b4fc", shape: "ellipse", size: 16 };
-  if (type === "product")      return { color: COLOR.product,    bg: COLOR.productBg,    border: "#67e8f9", shape: "box",     size: 20 };
-  if (type === "institution")  return { color: COLOR.institution, bg: COLOR.institutionBg, border: "#cbd5e1", shape: "diamond", size: 16 };
-  if (type === "user")         return { color: COLOR.user,       bg: COLOR.userBg,       border: "#f0abfc", shape: "star",    size: 28 };
+  if (type === "product_line") return { color: COLOR.lineNode,   bg: COLOR.lineNodeBg,   border: COLOR.lineNode,   shape: "hexagon", size: 34 };
+  if (type === "series")       return { color: COLOR.seriesNode, bg: COLOR.seriesNodeBg, border: COLOR.seriesNode, shape: "box",     size: 26 };
+  if (type === "concept")      return { color: COLOR.concept,    bg: COLOR.conceptBg,    border: COLOR.concept,    shape: "ellipse", size: 16 };
+  if (type === "product")      return { color: COLOR.product,    bg: COLOR.productBg,    border: COLOR.product,    shape: "box",     size: 20 };
   return { color: "#94a3b8", bg: "#f1f5f9", border: "#cbd5e1", shape: "dot", size: 14 };
 }
 
@@ -377,11 +379,12 @@ function resetRuleViews() {
   closeRuleDialog();
 }
 
-// 顶栏三个产品库管理按钮的显隐 (导入产品库 / 接口同步 / 刷新数据).
+// 顶栏产品库管理按钮的显隐 (导入产品库 / 接口同步 / 刷新数据 / 回滚备份).
 // ⚠️ 登出时**必须**显式收起: 未登录状态下把这些留在顶栏, 用户点了只会吃 401,
 // 看起来像"功能坏了"。这里抽成函数就是为了让登出分支也走同一条逻辑。
 function setProductAdminButtons(visible) {
-  ["btn-import-products", "btn-sync-products", "btn-refresh-products"].forEach(id => {
+  ["btn-import-products", "btn-sync-products", "btn-refresh-products",
+   "btn-rollback-products"].forEach(id => {
     const el = $(id);
     if (el) el.hidden = !visible;
   });
@@ -519,6 +522,7 @@ function setupHandlers() {
   $("btn-recommend").addEventListener("click", onRecommend);
   $("btn-refresh-products").addEventListener("click", onRefreshProducts);
   $("btn-sync-products").addEventListener("click", onSyncProducts);
+  $("btn-rollback-products").addEventListener("click", onRollbackProducts);
   $("btn-refresh-quotes").addEventListener("click", onRefreshQuotes);
   // 导入产品库 (上传 Excel)
   $("btn-import-products").addEventListener("click", openImportDialog);
@@ -806,6 +810,75 @@ async function onSyncProducts() {
     btn.disabled = false;
     btn.textContent = label;
   }
+}
+
+// ================================================================== //
+// ⏪ 回滚产品库 —— 从历史备份整库替换
+//
+// 破坏性最高的一次操作: 整库被替换, 在售清单可能一夜回到几天前。所以流程是
+// "先列备份 → 用户挑一份 → 二次确认(带备份时间与体积) → 才执行"。
+// 后端回滚前会把**当前**库另存为 .pre-rollback.json —— 那不等于可以随手按,
+// 因为它只保留一份, 连按两次就有去无回。
+// ================================================================== //
+async function onRollbackProducts() {
+  const btn = $("btn-rollback-products");
+  if (btn && btn.disabled) return;          // 防连点: 回滚中
+  const label = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ 读取备份…"; }
+  try {
+    const r = await apiFetch("/api/products/sync/status");
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || r.statusText);
+    const backups = Array.isArray(j.backups) ? j.backups : [];
+    if (!backups.length) {
+      toast("没有可用的历史备份 —— 备份在每次同步/导入前生成，"
+          + "当前还没有产生过。");
+      return;
+    }
+    const picked = pickBackup(backups);
+    if (!picked) return;                    // 用户取消
+    const ok = confirm(
+      `确认把产品库回滚到这一份备份？\n\n`
+      + `备份文件: ${picked.file}\n`
+      + `备份时间: ${picked.mtime}\n`
+      + `文件大小: ${picked.size_kb} KB\n\n`
+      + `回滚后：当前产品库会被整库替换，知识图谱与向量索引随之重建。\n`
+      + `当前库会先另存为 .pre-rollback.json，但只保留一份 —— 连按两次就找不回来了。`);
+    if (!ok) return;
+
+    if (btn) btn.textContent = "⏳ 回滚中…";
+    const rr = await apiFetch(
+      `/api/products/sync/rollback?backup=${encodeURIComponent(picked.file)}`,
+      { method: "POST" });
+    const jj = await rr.json().catch(() => ({}));
+    if (!rr.ok) throw new Error(jj.detail || rr.statusText);
+    const rd = jj.reload || {};
+    toast(`已回滚到 ${picked.file}（当前在售 ${rd.active_count ?? "—"} 个）`);
+    if (rd.catalog_version) _catalogVersion = rd.catalog_version;
+    await refreshProductViews();
+    await loadProductStatus();
+  } catch (e) {
+    toast("回滚失败: " + e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = label; }
+  }
+}
+
+// 让用户从备份列表里挑一份 —— 用序号输入，避免把长文件名敲进 prompt
+function pickBackup(backups) {
+  const lines = backups.slice(0, 20).map((b, i) =>
+    `${i + 1}. ${b.mtime}  (${b.size_kb} KB)`);
+  const tip = `可用的历史备份（最近 ${Math.min(backups.length, 20)} 份）:\n\n`
+    + lines.join("\n")
+    + "\n\n请输入要回滚的序号（取消则不做任何改动）:";
+  const raw = window.prompt(tip, "");
+  if (raw === null) return null;
+  const idx = parseInt(String(raw).trim(), 10);
+  if (!Number.isInteger(idx) || idx < 1 || idx > Math.min(backups.length, 20)) {
+    toast("序号无效，已取消");
+    return null;
+  }
+  return backups[idx - 1];
 }
 
 // ================================================================== //
@@ -1466,6 +1539,7 @@ async function loadRuntimeMode() {
   const vbadge = $("version-badge");
   if (vbadge) {
     if (j.version) {
+      // 后端回的是裸版本数字 (如 0.1.1), 徽标这边补 "v" 前缀
       vbadge.textContent = `v${j.version}`;
       vbadge.className = "badge b-ver";
       vbadge.title = `后端进程版本 v${j.version}。改了后端代码后这里没变 → 服务没重启。`;
@@ -1621,6 +1695,8 @@ async function renderKGError(err) {
 
 function renderKG(view) {
   if (state.network) state.network.destroy();
+  state.network = null;
+  _kgMini = null;             // 下钻/重绘后节点坐标全变, 旧的小地图映射作废
 
   const nodes = view.nodes.map(n => {
     const st = nodeStyle(n.type);
@@ -1681,12 +1757,172 @@ function renderKG(view) {
   });
   state.network.once("stabilizationIterationsDone", () => {
     state.network.setOptions({ physics: { enabled: false } });
+    // 物理稳定 = 节点坐标定稿, 这时画小地图才有意义
+    refreshKgMinimap(view);
   });
   state.network.on("click", (p) => {
     if (!p.nodes.length) return;
     const node = view.nodes.find(n => n.id === p.nodes[0]);
     if (node && node.drill) drillKG(node.drill);
   });
+  // 缩放/平移后同步小地图上的"当前视口"方框
+  state.network.on("zoom", () => drawKgMinimapFrame());
+  state.network.on("dragEnd", () => drawKgMinimapFrame());
+
+  setupKgMinimap();
+}
+
+// ================================================================== //
+// 图谱小地图 + 全景按钮
+//
+// 为什么需要: 图谱是 canvas 绘制, 没有滚动条可拉。放大后画布外的节点就"消失"了,
+// 用户既不知道图谱还有多大, 也没有办法快速跳过去。小地图把**全景**缩略画一遍,
+// 再叠一个方框标出当前视口 —— 点/拖小地图即可跳转, 迷路了按"全景"回到 fit。
+//
+// 坐标换算 (vis-network 9.x):
+//   getPositions()     节点 → 世界坐标
+//   getViewPosition()  视口**中心**对应的世界坐标
+//   getScale()         像素/世界单位
+// 于是当前视口覆盖的世界矩形 = 中心 ± (画布尺寸/2)/scale。
+// ================================================================== //
+function setupKgMinimap() {
+  const box = $("kg-minimap");
+  if (!box) return;
+  box.hidden = false;
+
+  const jump = (ev) => jumpMinimapTo(ev);
+  box.addEventListener("pointerdown", (ev) => {
+    box.setPointerCapture?.(ev.pointerId);
+    box._dragging = true;
+    jump(ev);
+  });
+  box.addEventListener("pointermove", (ev) => {
+    if (box._dragging) jump(ev);
+  });
+  const stop = (ev) => {
+    box._dragging = false;
+    box.releasePointerCapture?.(ev.pointerId);
+  };
+  box.addEventListener("pointerup", stop);
+  box.addEventListener("pointercancel", stop);
+
+  const fitBtn = $("kg-fit-btn");
+  if (fitBtn && !fitBtn._bound) {
+    fitBtn._bound = true;
+    fitBtn.addEventListener("click", () => {
+      if (!state.network) return;
+      state.network.fit({ animation: { duration: 320, easingFunction: "easeInOutQuad" } });
+    });
+  }
+}
+
+function refreshKgMinimap(view) {
+  const canvas = $("kg-minimap-canvas");
+  const box = $("kg-minimap");
+  if (!canvas || !box || !state.network) return;
+
+  const ids = view.nodes.map(n => n.id);
+  let pos;
+  try {
+    pos = state.network.getPositions(ids);
+  } catch (_) {
+    return;
+  }
+  const pts = Object.values(pos || {});
+  if (!pts.length) return;
+
+  // 节点半径也算进去, 否则最外圈节点会被小地图切边
+  const pad = 40;
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const p of pts) {
+    minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
+    minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
+  }
+  minX -= pad; maxX += pad; minY -= pad; maxY += pad;
+
+  // 视口也要纳入边界 —— 否则拖到空白处时方框会跑到小地图外面
+  const vp = _viewRectWorld();
+  if (vp) {
+    minX = Math.min(minX, vp.left); maxX = Math.max(maxX, vp.right);
+    minY = Math.min(minY, vp.top); maxY = Math.max(maxY, vp.bottom);
+  }
+
+  const dpr = window.devicePixelRatio || 1;
+  const w = box.clientWidth, h = box.clientHeight;
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+
+  // 等比放进小地图, 居中留白
+  const worldW = Math.max(1, maxX - minX);
+  const worldH = Math.max(1, maxY - minY);
+  const k = Math.min(w / worldW, h / worldH) * 0.92;
+  const offX = (w - worldW * k) / 2;
+  const offY = (h - worldH * k) / 2;
+
+  _kgMini = { minX, minY, k, offX, offY, dpr, w, h, pos };
+  drawKgMinimapFrame();
+}
+
+//: 世界坐标 → 视口覆盖的世界矩形
+function _viewRectWorld() {
+  if (!state.network) return null;
+  const el = $("kg-canvas");
+  if (!el) return null;
+  const c = state.network.getViewPosition();
+  const s = state.network.getScale() || 1;
+  const halfW = (el.clientWidth / 2) / s;
+  const halfH = (el.clientHeight / 2) / s;
+  return {
+    left: c.x - halfW, right: c.x + halfW,
+    top: c.y - halfH, bottom: c.y + halfH,
+  };
+}
+
+function drawKgMinimapFrame() {
+  const canvas = $("kg-minimap-canvas");
+  if (!canvas || !_kgMini) return;
+  const { minX, minY, k, offX, offY, dpr, pos } = _kgMini;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, _kgMini.w, _kgMini.h);
+
+  const toX = (x) => offX + (x - minX) * k;
+  const toY = (y) => offY + (y - minY) * k;
+
+  // 节点点阵 —— 只要轮廓, 不画标签
+  ctx.fillStyle = "rgba(100, 116, 139, .55)";
+  for (const p of Object.values(pos)) {
+    const r = 1.6;
+    ctx.beginPath();
+    ctx.arc(toX(p.x), toY(p.y), r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // 当前视口方框
+  const vp = _viewRectWorld();
+  if (vp) {
+    const x1 = toX(vp.left), y1 = toY(vp.top);
+    const x2 = toX(vp.right), y2 = toY(vp.bottom);
+    ctx.fillStyle = "rgba(79, 70, 229, .12)";
+    ctx.fillRect(x1, y1, x2 - x1, y2 - y1);
+    ctx.strokeStyle = "#4f46e5";
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+  }
+}
+
+//: 点击小地图 → 把视口中心移到那个世界坐标
+function jumpMinimapTo(ev) {
+  if (!_kgMini || !state.network) return;
+  const box = $("kg-minimap");
+  const rect = box.getBoundingClientRect();
+  const px = ev.clientX - rect.left;
+  const py = ev.clientY - rect.top;
+  const worldX = _kgMini.minX + (px - _kgMini.offX) / _kgMini.k;
+  const worldY = _kgMini.minY + (py - _kgMini.offY) / _kgMini.k;
+  state.network.moveTo({ position: { x: worldX, y: worldY }, animation: false });
+  drawKgMinimapFrame();
 }
 
 // 节点悬浮提示. ⚠️ 返回值被 vis-network 当 **HTML** 塞进 tooltip 弹层
@@ -1839,10 +2075,22 @@ async function onRecommend() {
       signal: ac.signal,
     });
     if (!r.ok) {
-      const t = await r.text();
-      throw new Error(t || r.statusText);
+      // 后端错误体是 {"detail": "..."}，直接塞进 Error 会让界面显示一坨 JSON
+      let msg = r.statusText;
+      try {
+        const body = await r.json();
+        if (body && body.detail) msg = body.detail;
+      } catch (_) { /* 非 JSON 错误体，保留 statusText */ }
+      throw new Error(msg);
     }
     const j = await r.json();
+    // 兜底：后端已把流水线失败改成 503，但这里再守一道 —— 只要 success 不是 true，
+    // 就不能把"没算出来"渲染成"已出 0 个推荐"。
+    if (j.success !== true) {
+      throw new Error(
+        (j.failed_step ? `推荐未完成（${j.failed_step} 阶段失败）：` : "推荐未完成：") +
+        (j.failure_reason || "内部错误，请稍后重试"));
+    }
     renderRecommend(j);
     renderPortfolio(j);
     renderTrace(j);

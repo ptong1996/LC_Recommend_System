@@ -49,30 +49,6 @@ class OnlineFundData:
     def to_dict(self) -> Dict:
         return {k: v for k, v in asdict(self).items() if v is not None and v != ""}
 
-    def merge_into(self, product: Dict) -> Dict:
-        """把联网数据合并进产品字典 (不动 AUTHORITATIVE 字段)."""
-        merged = dict(product)
-        for k, v in self.to_dict().items():
-            if k == "fund_code":
-                continue
-            mapped = {
-                "annual_return_1y": "annualized_return_1y",
-                "annual_return_7d": "annualized_return_7d",
-                "max_drawdown_1y":  "max_drawdown_1y",
-                "latest_nav":       "latest_nav",
-                "scale":            "scale",
-                "name":             "name_online",   # 不覆盖本地 name
-                "fetched_at":       "_fetched_at",
-                "source":           "_online_source",
-            }.get(k, k)
-            if mapped == "name_online":
-                merged.setdefault("name_online", v)
-            else:
-                merged[mapped] = v
-        merged.setdefault("_online_source", self.source)
-        merged.setdefault("_fetched_at", self.fetched_at)
-        return merged
-
 
 # 抽象基类                                                                        #
 class OnlineDataClient(ABC):
@@ -216,13 +192,6 @@ class RequestsOnlineClient(OnlineDataClient):
                  timeout: int = 5):
         super().__init__(cache_path=cache_path, ttl_seconds=ttl_seconds)
         self._timeout = timeout
-        self._requests = None  # lazy import
-
-    def _get_requests(self):
-        if self._requests is None:
-            import requests as _r
-            self._requests = _r
-        return self._requests
 
     def fetch_one(self, fund_code: str) -> Optional[OnlineFundData]:
         cached = self._get_cached(fund_code)

@@ -1,8 +1,4 @@
-# _*_ coding : utf-8 _*_
-# @Time : 2026/7/30 14:55
-# @Author : pengtong
-# @File : generator
-# @Project : finance_recommendation
+# -*- coding: utf-8 -*-
 
 
 """

@@ -123,7 +123,7 @@ class MatchingAgent(BaseAgent):
                 "personalized": self.w_personalized,
             },
             "behavior_boosted": behavior_boosted,
-            # 语义通道降级标记 — 见 execute() 里的说明 (P1-1)
+            # 语义通道降级标记 — 见 execute() 里的说明
             "semantic_degraded": semantic_degraded,
             "semantic_error":    semantic_error or None,
         }
@@ -220,10 +220,8 @@ class MatchingAgent(BaseAgent):
                           profile: Dict) -> tuple:
         """个性化召回 — 利用行为画像.
 
-        策略:
-            1) 把用户**兴趣度高**的产品直接拉进来 (look-alike of interest)
-            2) 通过知识图谱找"相似用户→产品" (collaborative over KG)
-            3) **投诉 / 偏好的发行人**对应的产品降权
+        策略: 把用户**兴趣度高**的产品直接拉进来 (look-alike of interest),
+        并剔除被投诉过的产品、限制在客户可投风险档内.
 
         Returns:
             (List[SearchResult], boosted_ids: List[str])
@@ -264,30 +262,6 @@ class MatchingAgent(BaseAgent):
             ))
             boosted.append(pid)
 
-        # 2) 相似用户 → 产品 (从知识图谱中找)
-        user_id = behavior.get("user_id")
-        if user_id and self.kg.nodes.get(f"USER:{user_id}"):
-            for edge, neighbor in self.kg.get_neighbors(
-                f"USER:{user_id}", RelationType.SIMILAR_TO
-            ):
-                # 找相似用户持有的产品
-                for e2, prod_node in self.kg.get_neighbors(
-                    neighbor.node_id, RelationType.HOLDS
-                ):
-                    if (prod_node.node_type.value == "product"
-                            and prod_node.node_id not in [r.item_id for r in results]):
-                        prod = products_index.get(prod_node.node_id)
-                        if (prod
-                                and risk_num(
-                                    prod.get("risk_level", "PR3")
-                                ) in allowed):
-                            results.append(SearchResult(
-                                item_id=prod_node.node_id,
-                                score=0.55 * edge.confidence,
-                                metadata={"source": "collab",
-                                          "via_user": neighbor.node_id},
-                            ))
-                            boosted.append(prod_node.node_id)
         return results, boosted
 
     # 融合与精排                                                          #
@@ -358,7 +332,7 @@ class MatchingAgent(BaseAgent):
         # merged 已按加权分数粗排, 取前 18 送精排即可 (最终只要 top_k=5).
         # 实测: 40 候选精排 ~10.6s, 18 候选 ~5-6s — 输入/输出 token 减半,
         # 自回归生成时间直接砍掉一半, 而粗排已保证 top 18 覆盖最终 top 5.
-        # (2026-09-18 性能优化: 候选 40 → 18)
+        # 粗排已保证 top 18 覆盖最终 top 5，候选再放多只会徒增 token 与等待
         candidate_info = "\n".join(_line(c) for c in candidates[:18])
 
         # ⚠️ 精排 prompt **不要**让模型给每个候选写理由

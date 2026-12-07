@@ -268,9 +268,6 @@ class MySQLRuleStore:
         self._update_row(rid, data, actor=actor)
         return self.get(rid)
 
-    def set_enabled(self, rule_id: str, enabled: bool, actor: str = "") -> Dict:
-        return self.update(rule_id, {"enabled": bool(enabled)}, actor=actor)
-
     def delete(self, rule_id: str, actor: str = "") -> Dict:
         rid = validate_rule_id(rule_id)
         current = self.get(rid)
@@ -333,7 +330,7 @@ class MySQLRuleStore:
     def _update_row(self, rule_id: str, data: Dict, actor: str = "") -> None:
         """改一行.
 
-        两个坑 (2026-09-17 一次踩全, 由 ``tests/test_rule_store.py`` 抓出):
+        两个坑 (``tests/test_rule_store.py`` 都覆盖了):
 
         · **SET 列与值必须同源**。原先是 SET 列走 ``_COLUMNS``、值走
           ``_db_values(include_builtin=False)`` —— 后者不含 ``builtin``, 于是
@@ -437,7 +434,7 @@ def _payload_of(row: Dict) -> Dict:
     **首次指向空库时整库永远回落 ``builtin-fallback``**: 页面上 5 条规则整整齐齐,
     改了半天没人读, 编辑接口一律 503。
 
-    这个 bug 在 2026-09-17 由 ``tests/test_rule_store.py`` 抓出来 —— 此前所有手工
+    这个 bug 由 ``tests/test_rule_store.py`` 守住 —— 否则所有手工
     验证都在 ``LC_RULE_SOURCE=builtin`` 下做 (store=None), 播种路径从未被执行。
     新增列的同事注意: 服务端维护的列不要塞进 ``_PAYLOAD_KEYS``。
     """

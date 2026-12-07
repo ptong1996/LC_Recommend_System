@@ -2,10 +2,9 @@
 """登录认证 — 理财经理身份 / 签名 token / 账号库.
 
 为什么需要它
-    v0.9.0 之前 25 个 API **一个都不要求身份**: 只要网络能通, 任何人按客户号
-    就能把姓名 / 月收入 / 总资产 / 持仓拉走, 而且 ``manager_id`` 虽然写在响应里,
-    代码里**没有任何一处用它过滤** —— 经理 A 可以查经理 B 的名下客户。这既是
-    越权, 也是《个人信息保护法》"最小必要 / 授权访问" 上的硬伤。
+    业务接口必须要求身份: 只要网络能通, 任何人按客户号就能把姓名 / 月收入 /
+    总资产 / 持仓拉走; 而 ``manager_id`` 若不参与过滤, 经理 A 就能查经理 B 的
+    名下客户。这既是越权, 也是《个人信息保护法》"最小必要 / 授权访问" 上的硬伤。
 
 本模块提供三件事
     1. **口令哈希** —— PBKDF2-HMAC-SHA256 + 随机盐, 绝不存明文;
@@ -13,7 +12,7 @@
     3. **账号库** —— MySQL (`manager` 表) 为主, 连不上时回退本地 JSON 文件
        (演示/离线环境), 两者接口一致。
 
-权限 (v0.9.1 起落在 ``manager`` 表里, 不再由 role 硬推)
+权限 (落在 ``manager`` 表里, 不由 role 硬推)
     | 字段                     | 取值              | 作用 |
     |--------------------------|-------------------|------|
     | ``customer_scope``       | ``self`` / ``all`` | 客户数据范围: 只看自己名下 / 看全部 |
@@ -28,7 +27,7 @@
     **权限改动立即生效**: ``Authenticator.resolve`` 每请求回表取最新记录
     (权限**不进** token), 改完不用等 token 过期, 也不用重新登录。
 
-    ``can_manage_rules`` 与 ``can_manage_products`` 分开 (v0.10.0): 改一条
+    ``can_manage_rules`` 与 ``can_manage_products`` 分开: 改一条
     合规阈值动的是**判定逻辑**, 刷新产品库动的是**数据**, 两者绑在一起会出现
     "为了让人能同步产品库, 顺手把合规阈值也交出去了"。
 
@@ -115,7 +114,7 @@ def normalize_permissions(rec: Optional[Dict]) -> Dict:
 
     兜底方向必须是**保守**的: 认不出来就当"只看自己名下、不能管产品库、
     不能管规则库", 免得一次升级把所有人的数据范围悄悄放大。老记录里 admin
-    仍然兜到 all/1/1 —— 那是 v0.9.0 就有的行为, 不是这次放宽的。
+    仍然兜到 all/1/1 —— 这是既有行为, 不是放宽。
     """
     rec = rec or {}
     default = default_permissions(rec.get("role"))
@@ -550,7 +549,7 @@ class LocalManagerStore(BaseManagerStore):
             self._seed(seed or default_seed_accounts(), default_password)
             self.auto_seeded = True
         else:
-            # 已存在的账号库可能是 v0.9.0 建的 (没有权限字段) —— 补一次, 幂等
+            # 已存在的账号库可能没有权限字段 —— 补一次, 幂等
             self._backfill_permissions()
 
     # ---- 落盘 ---- #
@@ -762,7 +761,7 @@ class MySQLManagerStore(BaseManagerStore):
 
     kind = "mysql"
 
-    #: v0.9.1 后加的列 —— (列名, 列定义, 只在**本次真的新加该列**时执行的回填)
+    #: 增量列 —— (列名, 列定义, 只在**本次真的新加该列**时执行的回填)
     _ADDED_COLUMNS = (
         ("customer_scope",
          "VARCHAR(8) NOT NULL DEFAULT 'self' "
@@ -797,7 +796,7 @@ class MySQLManagerStore(BaseManagerStore):
         """给已存在的 ``manager`` 表补权限列 (幂等).
 
         为什么不指望 ``CREATE TABLE IF NOT EXISTS``: 表已存在时它什么都不做,
-        于是 v0.9.0 建的库**永远不会**长出权限列 —— 表现是"权限改了没效果"。
+        于是老库**永远不会**长出权限列 —— 表现是"权限改了没效果"。
         回填只在"本次真的新加了这一列"时跑; 否则每次启动都会把管理员手工
         调过的权限刷回默认值。
         """
@@ -1017,12 +1016,11 @@ _SEED_ALPHABET = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 def random_seed_password(length: int = 16) -> str:
     """随机播种口令 —— 由构造保证含字母与数字 (即必定通过强度检查).
 
-    为什么源码里**不留固定口令** (2026-09-17 改动):
-        原实现是一个写死的 ``DEFAULT_DEMO_PASSWORD`` 常量。固定口令一旦写进代码,
-        就等于把"演示环境的万能钥匙"提交进仓库 —— 谁拿到代码都能 grep 出来试,
-        而 ``LC_AUTH_STORE=local`` + ``LC_AUTH_AUTO_SEED=1`` 的机器上它对应的是
-        一个真实可登录、**能看全部客户**的 ``ADMIN001``。
-        现在改成每次播种现随机生成: 源码、文档、.env 里都不存在可复用的凭据。
+    为什么源码里**不留固定口令**:
+        写死的 ``DEFAULT_DEMO_PASSWORD`` 常量等于把"演示环境的万能钥匙"提交进仓库 ——
+        谁拿到代码都能 grep 出来试, 而 ``LC_AUTH_STORE=local`` + ``LC_AUTH_AUTO_SEED=1``
+        的机器上它对应的是一个真实可登录、**能看全部客户**的 ``ADMIN001``。
+        所以每次播种现随机生成: 源码、文档、.env 里都不存在可复用的凭据。
     """
     n = max(MIN_PASSWORD_LEN + 2, int(length))
     while True:
@@ -1062,7 +1060,7 @@ def build_manager_store(auth_cfg, conn_factory: Optional[Callable[[], object]] =
           JSON, 标成 ``mysql-fallback``, **且不播种**;
         · ``mysql`` → 连不上直接抛错 (fail-closed, 由上层决定要不要兜底)。
 
-    2026-09-17 安全收紧 (原实现是 fail-open)
+    安全收紧 (原实现是 fail-open)
         此前**每一条**回退分支都硬编码 ``_local(True)``, 于是:
         生产库抖一下 → 服务照常起来, 但账号库换成了本地文件并**自动播种一个
         管理账号** (全量客户 + 产品库管理权), 口令还是代码里的固定常量。

@@ -33,7 +33,7 @@ class LLMMessage:
 class EmbeddingUnavailableError(RuntimeError):
     """嵌入服务不可用, 且**没有已知维度**可以安全兜底.
 
-    为什么抛错而不是返回一个"猜维度"的向量 (2026-09-17 生产审查 P1-1):
+    为什么抛错而不是返回一个"猜维度"的向量:
     本地哈希词袋向量默认 1536 维, 而真实嵌入模型 (通义千问 text-embedding-v4)
     是 1024 维。首批嵌入就失败时, "真实维度"还没被观测到 —— 此时兜底等于猜。
     猜错的后果不是"召回差一点", 而是向量库里同时存在两种维度的向量, 之后每一次
@@ -45,7 +45,7 @@ class EmbeddingUnavailableError(RuntimeError):
 class OperationCancelled(RuntimeError):
     """本次推荐已被放弃 (端到端超时) —— 不再发起新的模型调用.
 
-    2026-09-17 生产审查 P1-11: 推荐超时后返回 504, 但 worker 线程还在跑、还在
+    推荐超时后返回 504, 但 worker 线程还在跑、还在
     烧模型调用, 也还在占着并发闸门。`recommend_timeout` 与单次任务实际耗时
     不匹配时 (真实 qwen-plus 常撞 30s 超时, 一次完整推荐可达数分钟), 8 个闸门位
     会被"已超时但仍在跑"的任务占满 → 后续所有推荐返回 429 "当前忙",
@@ -98,7 +98,7 @@ class BaseLLMClient(ABC):
 
     #: **最近一次** embed() 是否走了降级兜底 (退回本地哈希词袋向量).
     #:
-    #: 为什么必须有它 (2026-09-17 生产审查 P1-1): 真实模式下库里存的是真语义
+    #: 为什么必须有它: 真实模式下库里存的是真语义
     #: 向量, 而某次 query 嵌入失败会**静默**退回哈希词袋 —— 那不是语义可比量,
     #: 与真向量算余弦相似度得到的是**无意义排序**, 却仍以 semantic 权重 0.40 混进
     #: 最终推荐。经理看到的 5 只产品, 召回依据其实已经失效, 而界面上没有任何提示。
@@ -312,7 +312,7 @@ class OpenAIClient(BaseLLMClient):
     def _do_chat(self, messages: List[LLMMessage],
                  temperature: float, response_format: Optional[str],
                  model_name: str) -> str:
-        # 已被放弃就别再烧额度 (P1-11 的可中断点)
+        # 已被放弃就别再烧额度 (可中断点)
         check_cancelled()
         # 先复位 —— 否则上一次的降级状态会"粘"到这一次, 把正常结果误标成降级
         self.last_chat_degraded = False
@@ -381,7 +381,7 @@ class OpenAIClient(BaseLLMClient):
         先带 ``dimensions`` 参数试 —— 通义千问 v3/v4 与 OpenAI text-embedding-3-*
         都支持, 指定维度能省存储; 若服务商不认这个参数会回 400, 那就去掉它再试一次.
 
-        失败时的行为分两种 (2026-09-17 生产审查 P1-1):
+        失败时的行为分两种:
           · **已知真实维度** → 用同维度的哈希词袋兜底 (不会混维), 并把
             ``last_embed_degraded`` 置位 —— 本次语义召回不可信, 必须让上层看见;
           · **维度未知** → **抛** ``EmbeddingUnavailableError``, 绝不拿一个猜出来的
@@ -475,9 +475,10 @@ class MockLLMClient(BaseLLMClient):
     #     1) agents/intent_agent.py SYSTEM_PROMPT 合法 investment_goal
     #     2) tools/kg_builder.py 主概念节点 (concept_<goal>)
     #     3) models/behavior.py _extract_concept 映射
-    #     历史 bug: 三处命名空间分裂 → 真实 LLM 按 prompt 输出 *_fund 但 KG 用无后缀 → graph 召回全空.
+    #     三处分裂的后果: 真实 LLM 按 prompt 输出 *_fund, 而 KG 用无后缀 →
+    #     graph 召回全空. 改这里时三处要一起改.
     #
-    # v0.6: 去掉了每个桶里的"偏好产品 ID"列表 — 产品库一换就全断, 改为在精排时
+    # 不存每个桶的"偏好产品 ID"列表 — 产品库一换就全断, 改为在精排时
     #       按候选产品的真实属性 (分类/风险/期限/流动性/收益) 与 intent 匹配打分.
     _INTENT_BUCKETS = [
         # (关键词集合, 投资目标, 时间, 风险偏好, 流动性需求)
@@ -847,8 +848,8 @@ class MockLLMClient(BaseLLMClient):
 # MockLLMClient 的静态"推荐理由"模板 (两个入口共用).
 #
 # ⚠️ **只放 "推荐理由" 这一个 key**。一旦给 "投资意图" / "排序" 也塞死响应,
-# MockLLMClient 就会用硬编码绕开关键词分桶, 于是 query 不再影响推荐结果
-# (历史 bug, 别加回来).
+# MockLLMClient 就会用硬编码绕开关键词分桶, 于是 query 不再影响推荐结果 ——
+# 那等于把 mock 变成了"结果与输入无关"的假系统, 别加回来。
 _MOCK_REASON_TEMPLATE = (
     '{"summary": "符合您的需求和风险偏好", '
     '"detail": "稳健可控的理财选择", '

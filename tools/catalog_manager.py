@@ -140,16 +140,13 @@ class CatalogManager:
     :param state: 服务端 AppState (需要 data_source / kg / vector_store /
                   llm_client / orchestrator / runtime_mode / sessions).
     :param library_path: 产品库路径 (默认取 data_source 的).
-    :param institutions: 图谱机构节点 [(node_id, label), ...].
     """
 
     def __init__(self, state, *,
                  library_path: Optional[str] = None,
-                 institutions: Optional[List] = None,
                  sync_config=None):
         self.state = state
         self.library_path = library_path or str(getattr(state.data_source, "product_path", ""))
-        self.institutions = institutions or []
         self.sync_config = sync_config
         self.last_reload: Optional[ReloadResult] = None
         self.last_sync: Optional[Dict] = None
@@ -265,7 +262,7 @@ class CatalogManager:
 
             # ---- 2. 重建知识图谱 ---- #
             try:
-                kg = build_static_kg(products, self.institutions)
+                kg = build_static_kg(products)
                 st.kg = kg
                 res.kg_nodes = len(kg.nodes)
                 res.kg_edges = len(kg.edges)
@@ -335,7 +332,7 @@ class CatalogManager:
     def _reindex(self, products: List[Dict]) -> int:
         """把新在售产品灌进向量库, 并摘掉已不在售的旧向量 —— 全程不留空窗.
 
-        2026-09-17 (P1 修复): 原实现是 ``store.clear()`` 再重灌。刷新链虽然整体
+        不能 ``store.clear()`` 再重灌: 刷新链虽然整体
         在锁内, 但**推荐侧读 state.vector_store 不加读锁** —— 于是管理员点
         「🔄 刷新数据 / 🔗 接口同步」之后约 5 秒里, 在途推荐的语义/规则通道
         **召回不到任何产品**, 表现为"结果缺胳膊少腿", 偶发、难复现、难排查。

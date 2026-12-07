@@ -1,8 +1,4 @@
-# _*_ coding : utf-8 _*_
-# @Time : 2026/7/29 11:14
-# @Author : pengtong
-# @File : settings
-# @Project : LC_Recommend_System
+# -*- coding: utf-8 -*-
 
 """
 全局配置管理 - 集中管理所有可配置项，避免硬编码
@@ -548,10 +544,6 @@ class ProductSystemConfig:
             prune=_env_flag("LC_PS_PRUNE", False),
             dry_run=_env_flag("LC_PS_DRY_RUN", False),
         )
-
-    def in_place_mode(self) -> bool:
-        """本地编辑器场景: 产品系统就是同一台机器上的一个文件."""
-        return self.provider == "file" and bool(self.file_path)
 
     def describe(self) -> Dict:
         return {

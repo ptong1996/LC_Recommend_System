@@ -9,11 +9,11 @@
     LC_PRODUCTS_JSON   data/products.json   本地产品库路径
     LC_PORT            8765
 
-数据来源 (v0.5 起为**纯本地**):
+数据来源 (纯本地):
     LocalJSONDataSource  →  本地 JSON 知识库 (data/products.json)
-    HybridDataSource     →  本地缓存 + 用户/行为数据委托 (不再联网)
+    HybridDataSource     →  本地缓存 + 用户/行为数据委托 (不联网)
 
-产品库更新 (v0.7):
+产品库更新:
     产品库由 tools/product_sync.py 从产品系统每日同步, 或由
     scripts/build_product_library.py 从 Excel 建库. 服务端不重启也能生效:
       · tools/catalog_manager.CatalogManager 负责"产品库变了 → 重建 KG/向量库";
@@ -75,7 +75,7 @@ from agents.compliance_agent import ComplianceAgent
 from agents.portfolio_agent import PortfolioAgent
 from engine.generator import RecommendationGenerator
 from orchestrator import (
-    RecommendationOrchestrator, AGENT_INSTITUTIONS,
+    RecommendationOrchestrator,
 )
 
 log = logging.getLogger("lc_recommend_system.api")
@@ -333,7 +333,7 @@ def _warn_if_multi_worker() -> None:
               ", ".join(suspects))
     log.error("要横向扩展, 必须先把上述状态外置到 Redis / 独立向量库。")
     log.error("!" * 72)
-    # 2026-09-17 第二轮审查 P1-12: 从"只告警"升级为**默认阻断启动**。
+    # 默认阻断启动: 生产环境不允许在鉴权配置不安全的情况下跑起来。
     # 告警在日志里滚过去就没了, 而这些保护失效是**无声的** —— 尤其"登录失败
     # 锁定按进程各自计数"意味着口令可以被并行爆破。宁可起不来。
     # 确实要用多 worker 的 (例如已经外置了状态) 显式设 LC_ALLOW_MULTI_WORKER=1,
@@ -466,7 +466,7 @@ def _init_components(state: AppState, config: Optional[SystemConfig] = None) -> 
 
     # === 知识图谱 (静态部分: 概念 + 产品 + 机构) — 只在售产品 ===
     active_products = state.data_source.get_products()
-    state.kg = build_static_kg(active_products, AGENT_INSTITUTIONS)
+    state.kg = build_static_kg(active_products)
 
     # === 向量库 ===
     state.vector_store, vector_mode = _build_vector_store(state)
@@ -515,7 +515,6 @@ def _init_components(state: AppState, config: Optional[SystemConfig] = None) -> 
     state.catalog = CatalogManager(
         state,
         library_path=json_path,
-        institutions=AGENT_INSTITUTIONS,
         sync_config=state.config.product_system,
     )
     state.catalog._indexed_ids = {p["product_id"] for p in active_products}

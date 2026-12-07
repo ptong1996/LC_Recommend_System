@@ -265,9 +265,9 @@ class ComplianceAgent(BaseAgent):
             "user_risk_level_num": risk_num(assessed_risk),
             "product_risk_level_num": risk_num(product.get("risk_level", "PR3")),
             "is_principal_guaranteed": product.get("is_principal_guaranteed", False),
-            # 话术审查必须与话术复审**同源**(``text_of``)。
-            # 原先读 ``product["reason"]`` —— 而该键全项目没有任何写入点,
-            # 于是规则库里的 NO_GUARANTEE 恒通过: 页面上改了违规词表也毫无作用。
+            # 话术审查必须与话术复审**同源**(``text_of``).
+            # 若改读 ``product["reason"]`` —— 该键全项目没有写入点, 规则库里的
+            # NO_GUARANTEE 就会恒通过: 页面上改了违规词表也毫无作用.
             "recommendation_text": self.text_of(product),
             "recommended_ratio":   recommended_ratio,
             "has_emergency_need":  has_emergency_need,

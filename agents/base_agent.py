@@ -1,8 +1,4 @@
-# _*_ coding : utf-8 _*_
-# @Time : 2026/7/30 14:52
-# @Author : pengtong
-# @File : base_agent
-# @Project : finance_recommendation
+# -*- coding: utf-8 -*-
 
 
 """
@@ -139,7 +135,3 @@ class BaseAgent(ABC):
         # 后置处理
         self.post_execute(context, output)
         return output
-
-    @property
-    def execution_count(self) -> int:
-        return self._execution_count

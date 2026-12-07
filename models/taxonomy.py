@@ -43,19 +43,3 @@ PRODUCT_TYPE_CN: Dict[str, str] = {
     "mixed":           "混合类",
     "equity":          "权益类",
 }
-
-# 开放方式
-OPEN_TYPE_CN: Dict[str, str] = {
-    "每日开放":   "每日开放",
-    "最短持有期": "最短持有期",
-    "定期开放":   "定期开放",
-    "投资周期":   "投资周期",
-}
-
-# 人生阶段
-LIFE_STAGE_CN: Dict[str, str] = {
-    "early_career":   "事业起步期",
-    "family_growth":  "家庭成长期",
-    "pre_retirement": "退休准备期",
-    "retirement":     "退休期",
-}

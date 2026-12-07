@@ -3,8 +3,8 @@
 
 为什么单独做一个模块
     产品库的 ``reload`` / ``sync`` / ``rollback`` / ``import`` 是**破坏性**操作
-    (rollback 能把产品库倒回任意历史备份, import 能整库替换)。在 v0.9.0 之前
-    这四类接口**无鉴权、无角色校验、无留痕** —— 出了事无法回答"是谁改的"。
+    (rollback 能把产品库倒回任意历史备份, import 能整库替换)。这四类接口
+    必须带鉴权、角色校验与留痕 —— 出了事要能回答"是谁改的"。
 
 两条落点, 一条代码路径
     · **JSONL 文件** (默认 ``data/admin_audit.jsonl``): 任何部署形态都有, 按大小
@@ -79,7 +79,7 @@ class AdminAudit:
                 os.makedirs(os.path.dirname(os.path.abspath(self.path)) or ".", exist_ok=True)
                 with open(self.path, "a", encoding="utf-8") as f:
                     f.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
-                # 权限收敛 (P2-4): 审计内容含操作人工号 / 来源 IP / 改了哪条合规规则,
+                # 审计内容含操作人工号 / 来源 IP / 改了哪条合规规则,
                 # 同机其它账号不该读得到。原来只 `open(...,"a")`, 权限跟着 umask 走
                 # (实测 0644), 而 `.env` / `.auth_secret` 都是 0600 —— 信息就从这里漏。
                 # 每次写完都 chmod 一遍: 开销可忽略, 且能**顺带修好已存在的旧文件**。
@@ -176,7 +176,7 @@ def ip_in_trusted(peer: str, patterns: Sequence[str]) -> bool:
     目前有两个消费方: 审计/限流侧取客户端 IP (``client_ip_of``), 以及
     ``api/deps.py`` 的可信身份头 (``LC_AUTH_TRUSTED_HEADER``)。两者必须用
     **同一套**白名单判定 —— 在这里再写一份"像不像内网地址"的逻辑, 迟早漂移成
-    "XFF 不采信了但身份头还采信", 那等于认证被绕过 (P1-8)。
+    "XFF 不采信了但身份头还采信", 那等于认证被绕过。
     """
     return _ip_in_trusted(peer, patterns)
 
@@ -190,8 +190,7 @@ def _trusted_proxies_from_env() -> List[str]:
 def client_ip_of(request, trusted_proxies: Optional[Sequence[str]] = None) -> str:
     """取客户端 IP —— **只采信来自可信代理的** ``X-Forwarded-For``.
 
-    这条函数此前无条件取 XFF 首段 (注释里自述"可被伪造"), 后果不是"审计不准"
-    这么轻 (2026-09-17 生产审查 P1-5):
+    取 XFF 首段而不校验来源, 后果不只是"审计不准":
 
       · **可绕过锁定**: 登录失败锁定的键是 ``(工号 + 客户端 IP)``
         (``tools/auth.LoginThrottle._key``)。攻击者每次换一个 XFF 值, 键就不同,
@@ -222,7 +221,7 @@ def client_ip_of(request, trusted_proxies: Optional[Sequence[str]] = None) -> st
         # 这里**必须**留痕, 不能裸 `return ""`: 曾经因为本模块漏了
         # ``import ipaddress``, 可信代理分支一进去就抛 NameError, 而被这个
         # 兜底静默吞成"IP 为空" —— 后果是审计日志的来源列全空、登录失败锁定
-        # 的键退化成"只按工号", 却没有任何日志提示 (2026-09-17 生产审查)。
+        # 的键退化成"只按工号", 却没有任何日志提示。
         # 不抛异常是对的 (审计不该阻塞业务), 但无声无息是错的。
         log.warning("解析客户端 IP 失败, 本次来源记为未知: %s", e)
         return ""

@@ -108,14 +108,12 @@ def main() -> int:
 
     cfg = AuthConfig.from_env()
 
-    # ---------------------------------------------------------------- #
     print("\n[1] 未登录必须被拦住 (401) —— 规则库是内部管理面, 不能匿名可读")
     code, _, _ = http(base, "GET", "/api/rules")
     check("GET /api/rules 匿名 → 401", code == 401, f"实际 {code}")
     code, _, _ = http(base, "POST", "/api/rules", body={})
     check("POST /api/rules 匿名 → 401", code == 401, f"实际 {code}")
 
-    # ---------------------------------------------------------------- #
     print("\n[2] 普通经理 (M001) 只读、不可改 —— 用户口径: 规则编辑只有管理员")
     m_cookie = mint(cfg, "M001")
     code, body_, _ = http(base, "GET", "/api/rules", cookie=m_cookie)
@@ -136,7 +134,6 @@ def main() -> int:
     code, _, _ = http(base, "POST", "/api/rules/reset", cookie=m_cookie)
     check("M001 整库恢复 → 403", code == 403, f"实际 {code}")
 
-    # ---------------------------------------------------------------- #
     print("\n[3] 管理员 (ADMIN001) 可读可改")
     a_cookie = mint(cfg, "ADMIN001")
     code, rules_body, _ = http(base, "GET", "/api/rules", cookie=a_cookie)
@@ -173,7 +170,6 @@ def main() -> int:
               "PR1" in str(cp.get("message") or ""),
               f"实际 message={cp.get('message')!r}")
 
-    # ---------------------------------------------------------------- #
     print("\n[4] 管理员改写阈值 → 必须真的生效 (热更新)")
     code, body_, _ = http(base, "PUT", "/api/rules/CONSERVATIVE_PROTECTION",
                           cookie=a_cookie,
@@ -203,7 +199,6 @@ def main() -> int:
     http(base, "PUT", "/api/rules/CONSERVATIVE_PROTECTION", cookie=a_cookie,
          body={"params": {"protected_level": 1}})
 
-    # ---------------------------------------------------------------- #
     print("\n[5] 内置规则只能禁用, 不能删除 (防止把闸门删空)")
     code, body_, _ = http(base, "PUT", "/api/rules/RISK_MATCH", cookie=a_cookie,
                           body={"enabled": False})
@@ -215,7 +210,6 @@ def main() -> int:
     check("删除内置规则 → 409", code == 409, f"实际 {code} {body_}")
     http(base, "PUT", "/api/rules/RISK_MATCH", cookie=a_cookie, body={"enabled": True})
 
-    # ---------------------------------------------------------------- #
     print("\n[6] 自建规则的增 / 改 / 删")
     code, body_, _ = http(base, "POST", "/api/rules", cookie=a_cookie, body={
         "rule_id": "E2E_TEST_RULE", "name": "验收用临时规则",
@@ -233,7 +227,6 @@ def main() -> int:
                           cookie=a_cookie)
     check("删除自建规则 → 200", code == 200, f"实际 {code} {body_}")
 
-    # ---------------------------------------------------------------- #
     print("\n[7] 运行态如实上报规则来源")
     code, rt, _ = http(base, "GET", "/api/runtime_mode", cookie=a_cookie)
     check("GET /api/runtime_mode → 200", code == 200, f"实际 {code}")
@@ -244,7 +237,6 @@ def main() -> int:
         check("runtime_mode.rules 带条数",
               isinstance(rl.get("total"), int), f"实际 {rl!r}")
 
-    # ---------------------------------------------------------------- #
     print("\n" + "=" * 70)
     print(f"结果: {len(PASS)} passed, {len(FAIL)} failed")
     if FAIL:

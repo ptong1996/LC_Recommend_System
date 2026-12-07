@@ -175,7 +175,7 @@ check("delisted_at 已记录", bool((gone or {}).get("delisted_at")), str((gone 
 kg_ids = set(st.kg.nodes)
 check("下架产品已从知识图谱移除", victim not in kg_ids, f"在 KG 内={victim in kg_ids}")
 # 走 store.has() 而不是 getattr(store, "_store") —— 后者是 InMemory 的私有结构,
-# Chroma 持久化生效时根本没有这个属性, 会把校验误报成失败 (2026-09-16 修).
+# Chroma 持久化生效时根本没有这个属性, 直接取会把校验误报成失败.
 try:
     check("下架产品已从向量库移除", not st.vector_store.has(victim))
     check("新产品已进入向量库", st.vector_store.has(NEW_ID))

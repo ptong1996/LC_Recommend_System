@@ -1,8 +1,4 @@
-# _*_ coding : utf-8 _*_
-# @Time : 2026/7/30 14:49
-# @Author : pengtong
-# @File : knowledge_graph
-# @Project : finance_recommendation
+# -*- coding: utf-8 -*-
 
 
 """
@@ -129,13 +125,6 @@ class KnowledgeGraph:
             current_level = next_level
 
         return results
-
-    def invalidate_edges(self, source_id: str, relation: RelationType):
-        """使指定边失效 - 用于增量更新"""
-        now = datetime.now()
-        for edge in self._adjacency.get(source_id, []):
-            if edge.relation == relation and edge.is_active():
-                edge.valid_until = now
 
     def shallow_view(self) -> "KnowledgeGraph":
         """返回一个**不深拷贝**的视图 KG: 共享基础节点/边对象, 但容器独立

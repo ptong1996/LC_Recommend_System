@@ -1,11 +1,11 @@
 # _*_ coding : utf-8 _*_
-"""知识图谱构建器 (v0.6 数据驱动版).
+"""知识图谱构建器 (数据驱动版).
 
 职责: 把**产品库**翻译成"概念 ↔ 产品 ↔ 机构"的图谱, 供 MatchingAgent 做图谱召回.
 
-v0.6 的关键改动 —— **彻底去掉硬编码的产品 ID**:
-    旧版把 concept→P001/P002/Z001 这些边写死在代码里, 产品库一换就全断.
-    新版改为"概念规则表": 每个概念声明一个 `match(product) -> Optional[confidence]`
+**不硬编码任何产品 ID**:
+    concept→产品的边全部由"概念规则表"推导: 每个概念声明一个
+    `match(product) -> Optional[confidence]`
     判定函数, 由产品自身的属性 (风险等级 / 产品分类 / 开放方式 / 期限 / 主题标签 /
     收益回撤) 决定它挂到哪些概念上.
 
@@ -20,9 +20,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 from models.knowledge_graph import (
     KnowledgeGraph, GraphNode, GraphEdge, NodeType, RelationType,
 )
-from models.behavior import BehaviorProfile
 from models.risk_level import risk_num
-from tools.data_source import BaseDataSource
 
 # 概念规则表                                                                    #
 #   (概念 key, 中文名, 判定函数)                                                  #
@@ -60,14 +58,6 @@ def _dd_1y(p: Dict) -> Optional[float]:
     if isinstance(v, (int, float)):
         return float(v)
     v = p.get("max_drawdown_1y")
-    return float(v) if isinstance(v, (int, float)) else None
-
-
-def _ret_1y(p: Dict) -> Optional[float]:
-    v = (p.get("returns") or {}).get("m12")
-    if isinstance(v, (int, float)):
-        return float(v)
-    v = p.get("annualized_return_1y")
     return float(v) if isinstance(v, (int, float)) else None
 
 
@@ -346,13 +336,15 @@ def concept_node_id(key: str) -> str:
 
 
 # 图谱构建                                                                      #
-def build_static_kg(products: List[Dict],
-                    institutions: List[Dict]) -> KnowledgeGraph:
-    """构建"静态"部分: 概念 + 产品 + 机构 + 关系 —— 不含客户节点.
+def build_static_kg(products: List[Dict]) -> KnowledgeGraph:
+    """构建"静态"部分: 概念 + 产品 + 关系 —— 不含客户节点.
 
     Args:
-        products:     产品档案列表 (来自 LocalJSONDataSource)
-        institutions: [(node_id, label), ...] 发行/管理机构
+        products: 产品档案列表 (来自 LocalJSONDataSource)
+
+    图的形状: 概念 --SUITABLE_FOR--> 产品, 外加概念之间的 LEADS_TO 因果边.
+    不建"产品 → 发行机构"的边: 全库只有一家发行人, 147 条零区分度的星形边
+    既不被召回读取, 也不进可视化投影 (kg_view 会把它整段丢掉).
     """
     kg = KnowledgeGraph()
     edge_idx = 0
@@ -380,13 +372,7 @@ def build_static_kg(products: List[Dict],
             },
         ))
 
-    # ---- 3. 机构节点 ---- #
-    for entry in institutions:
-        nid, label = entry[0], entry[1]
-        kg.add_node(GraphNode(node_id=nid, node_type=NodeType.INSTITUTION,
-                              label=label))
-
-    # ---- 4. 概念 → 产品 (SUITABLE_FOR) —— 图谱召回的主路径 ---- #
+    # ---- 3. 概念 → 产品 (SUITABLE_FOR) —— 图谱召回的主路径 ---- #
     for p in products:
         pid = p["product_id"]
         for key, _label, fn in CONCEPT_RULES:
@@ -405,21 +391,7 @@ def build_static_kg(products: List[Dict],
             ))
             edge_idx += 1
 
-    # ---- 5. 产品 → 机构 (ISSUED_BY) ---- #
-    issuer_map = {ins[0]: ins[1] for ins in institutions}
-    for p in products:
-        issuer = p.get("issuer")
-        matched = next((k for k, v in issuer_map.items() if v == issuer), None)
-        if not matched:
-            continue
-        kg.add_edge(GraphEdge(
-            edge_id=f"E{edge_idx:05d}",
-            source_id=p["product_id"], target_id=matched,
-            relation=RelationType.ISSUED_BY, weight=1.0, confidence=1.0,
-        ))
-        edge_idx += 1
-
-    # ---- 6. 概念因果 (LEADS_TO) ---- #
+    # ---- 4. 概念因果 (LEADS_TO) ---- #
     for src, tgt, w, c in CONCEPT_CAUSALITY:
         kg.add_edge(GraphEdge(
             edge_id=f"E{edge_idx:05d}",
@@ -451,105 +423,3 @@ def concepts_of(kg: KnowledgeGraph, product_id: str) -> List[Dict]:
             })
     out.sort(key=lambda x: x["confidence"], reverse=True)
     return out
-
-
-def attach_user_nodes(kg: KnowledgeGraph,
-                      data_source: BaseDataSource) -> KnowledgeGraph:
-    """给 KG 加上 USER 节点 + 客户与产品的 HOLDS 关系."""
-    # 优先用公开方法获取客户列表; MySQLDataSource 有 get_all_user_ids(),
-    # LocalJSONDataSource 只有私有 _users 属性. 两路都兼容.
-    if hasattr(data_source, "get_all_user_ids"):
-        user_ids = list(data_source.get_all_user_ids())
-    elif hasattr(data_source, "_users"):
-        user_ids = list(data_source._users.keys())
-    else:
-        user_ids = []
-    for uid in user_ids:
-        profile = data_source.get_user_profile(uid) or {}
-        kg.add_node(GraphNode(
-            node_id=f"USER:{uid}",
-            node_type=NodeType.USER,
-            label=profile.get("name", uid),
-            properties={
-                "age":          profile.get("age"),
-                "life_stage":   profile.get("life_stage"),
-                "risk_level":   profile.get("risk_level"),
-                "total_assets": profile.get("total_assets"),
-            },
-        ))
-
-    e_idx = len(kg.edges)
-    for uid in user_ids:
-        profile = data_source.get_user_profile(uid) or {}
-        for pid in profile.get("holding_products", []):
-            if pid not in kg.nodes:
-                continue
-            kg.add_edge(GraphEdge(
-                edge_id=f"E{e_idx:05d}",
-                source_id=f"USER:{uid}", target_id=pid,
-                relation=RelationType.HOLDS, weight=1.0, confidence=1.0,
-            ))
-            e_idx += 1
-    return kg
-
-
-def attach_user_behavior(kg: KnowledgeGraph,
-                         user_id: str,
-                         profile: BehaviorProfile) -> int:
-    """把 BehaviorProfile 翻译成图上的 INTERESTED_IN / REJECTS 边."""
-    node_id = f"USER:{user_id}"
-    if node_id not in kg.nodes:
-        return 0
-    added = 0
-    e_idx = len(kg.edges)
-    for pid in profile.interested_product_ids(top_n=8, min_score=1.0):
-        if pid not in kg.nodes:
-            continue
-        sig = profile.product_signals.get(pid)
-        kg.add_edge(GraphEdge(
-            edge_id=f"E{e_idx:05d}",
-            source_id=node_id, target_id=pid,
-            relation=RelationType.INTERESTED_IN,
-            weight=0.85, confidence=0.85,
-            metadata={"behavior_score": sig.score if sig else None},
-        ))
-        e_idx += 1
-        added += 1
-    for pid in profile.complaint_products:
-        if pid not in kg.nodes:
-            continue
-        kg.add_edge(GraphEdge(
-            edge_id=f"E{e_idx:05d}",
-            source_id=node_id, target_id=pid,
-            relation=RelationType.REJECTS, weight=1.0, confidence=1.0,
-        ))
-        e_idx += 1
-        added += 1
-    return added
-
-
-def attach_user_similarity(kg: KnowledgeGraph,
-                           profiles: Dict[str, BehaviorProfile]) -> int:
-    """相似客户: 共热概念 or 共关注产品 → SIMILAR_TO 边."""
-    added = 0
-    e_idx = len(kg.edges)
-    uids = list(profiles.keys())
-    for i, u1 in enumerate(uids):
-        p1 = profiles[u1]
-        for u2 in uids[i + 1:]:
-            p2 = profiles[u2]
-            overlap = (len(set(p1.hot_concepts) & set(p2.hot_concepts))
-                       + len(set(p1.product_signals) & set(p2.product_signals)))
-            if overlap < 2:
-                continue
-            weight = min(1.0, 0.4 + 0.2 * overlap)
-            kg.add_edge(GraphEdge(
-                edge_id=f"E{e_idx:05d}",
-                source_id=f"USER:{u1}", target_id=f"USER:{u2}",
-                relation=RelationType.SIMILAR_TO,
-                weight=weight, confidence=weight,
-                metadata={"overlap": overlap},
-            ))
-            e_idx += 1
-            added += 1
-    return added

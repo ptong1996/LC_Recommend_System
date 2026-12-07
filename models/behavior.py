@@ -95,9 +95,6 @@ class BehaviorProfile:
         out = [s.product_id for s in ranked if s.score >= min_score]
         return out[:top_n]
 
-    def is_negative_on(self, product_id: str) -> bool:
-        return product_id in self.complaint_products
-
     def to_dict(self) -> Dict[str, Any]:
         return {
             "user_id":       self.user_id,

@@ -1,8 +1,4 @@
-# _*_ coding : utf-8 _*_
-# @Time : 2026/7/30 14:50
-# @Author : pengtong
-# @File : vector_store
-# @Project : finance_recommendation
+# -*- coding: utf-8 -*-
 
 
 """
@@ -237,23 +233,6 @@ class ChromaVectorStore(BaseVectorStore):
             self._coll.update(
                 ids=[item_id], embeddings=[embedding], metadatas=[sanitized],
             )
-
-    def _recreate_collection(self, reason: str) -> None:
-        """删掉并重建 collection —— 换嵌入模型后旧向量本来就该丢.
-
-        2026-09-17 修复: 此前维度不符直接 ``raise ValueError``, 而调用链上层
-        (``catalog_manager._reindex`` 的 except) 把异常吞了 → 向量库 size=0
-        **且没有任何提示**, 召回静默失效 (从 text-embedding-3-small 1536 切到
-        text-embedding-v4 1024 就会踩到)。自动重建比留一个空库合理得多。
-        """
-        try:
-            self._client.delete_collection(self.collection_name)
-        except Exception as e:                                 # noqa: BLE001
-            log.warning("删除旧 collection 失败 (直接建新的顶上): %s", e)
-        self._coll = self._client.get_or_create_collection(
-            name=self.collection_name, metadata={"hnsw:space": "cosine"})
-        self.dimension = None
-        log.warning("向量库 collection 已重建 (%s) — 需要重新灌库", reason)
 
     @staticmethod
     def _is_dim_error(err: Exception) -> bool:

@@ -28,13 +28,6 @@ from models.behavior import BehaviorTracker, BehaviorProfile
 
 log = logging.getLogger("lc_recommend_system.orchestrator")
 
-AGENT_INSTITUTIONS = [
-    # v0.6: 产品库已切换为中邮理财 (邮银财富) 产品线, 机构节点只保留发行方.
-    # 代销渠道 (母行/网商/招行/工行…) 作为产品属性展示, 不再单独建图节点,
-    # 否则 18 个渠道 × 147 个产品会让图谱变成毛球.
-    ("inst_zhongyou_lc", "中邮理财"),
-]
-
 
 @dataclass
 class PipelineStep:
@@ -61,9 +54,14 @@ class RecommendationResult:
     success:           bool = False
     #: 语义召回通道的来源 —— "real" (真实嵌入) / "degraded" (该次 query 嵌入失败,
     #: 退回本地哈希词袋向量)。降级时召回排序**不可信**, 界面必须显式提示
-    #: (2026-09-17 生产审查 P1-1: 此前这件事完全不可见)。
+    #: 降级时召回排序**不可信**, 界面必须显式提示。
     semantic_source:   str = "real"
     semantic_error:    str = ""
+    #: 流水线失败时的定位信息 —— 哪个步骤挂了、为什么。
+    #: 为空表示没有失败。调用方 (API 层) 据此把"系统故障"与"确实没有合适的
+    #: 产品"区分开: 前者必须报错, 不能返回一个空的推荐列表了事。
+    failed_step:       str = ""
+    failure_reason:    str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -80,6 +78,8 @@ class RecommendationResult:
             "execution_log":   self.execution_log,
             "semantic_source": self.semantic_source,
             "semantic_error":  self.semantic_error or None,
+            "failed_step":     self.failed_step or None,
+            "failure_reason":  self.failure_reason or None,
         }
 
 
@@ -196,6 +196,13 @@ class RecommendationOrchestrator:
                 log.error("[Orchestrator] step=%s ERROR: %s",
                           step.name, output.errors)
                 result.success = False
+                # 带上失败步骤与原因 —— 上游接口据此返回错误, 前端据此提示.
+                # 否则"流水线挂了"会被显示成"已出 0 个推荐", 用户误以为没有合适产品.
+                result.failed_step = step.name
+                result.failure_reason = (
+                    str(output.errors[0]) if output.errors
+                    else (output.reasoning or "未知原因")
+                )
                 result.total_time_ms = (time.time() - start_time) * 1000
                 return result
 

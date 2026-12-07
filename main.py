@@ -33,7 +33,7 @@ from agents.matching_agent import MatchingAgent
 from agents.compliance_agent import ComplianceAgent
 from agents.portfolio_agent import PortfolioAgent
 from engine.generator import RecommendationGenerator
-from orchestrator import RecommendationOrchestrator, AGENT_INSTITUTIONS
+from orchestrator import RecommendationOrchestrator
 
 
 def setup_logging(level: int = logging.INFO) -> logging.Logger:
@@ -100,7 +100,7 @@ def main():
 
     # === 2. 知识图谱 (静态部分) ===
     products = data_source.get_products()
-    kg = build_static_kg(products, AGENT_INSTITUTIONS)
+    kg = build_static_kg(products)
     log.info("知识图谱初始化: %d 节点 / %d 边", len(kg.nodes), len(kg.edges))
 
     # === 3. 向量库===

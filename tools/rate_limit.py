@@ -62,18 +62,6 @@ class SlidingWindow:
             q.append(now)
             return True, 0
 
-    def peek(self, key: str) -> int:
-        """当前窗口内已计入几次 (不消费)."""
-        now = time.time()
-        cutoff = now - self.window
-        with self._lock:
-            q = self._hits.get(key)
-            if not q:
-                return 0
-            while q and q[0] <= cutoff:
-                q.popleft()
-            return len(q)
-
     def _evict_locked(self, now: float) -> None:
         """键太多时清掉整窗已空/已过期的 key —— 否则字典只增不减 (长跑内存只涨)."""
         cutoff = now - self.window
@@ -348,10 +336,6 @@ class ProviderCallBudget:
             object.__setattr__(self, key, value)
         else:
             setattr(object.__getattribute__(self, "_client"), key, value)
-
-    @property
-    def wrapped(self):
-        return object.__getattribute__(self, "_client")
 
     @property
     def blocked_calls(self) -> int:

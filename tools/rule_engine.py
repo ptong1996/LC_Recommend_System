@@ -1,8 +1,4 @@
-# _*_ coding : utf-8 _*_
-# @Time : 2026/7/30 14:51
-# @Author : pengtong
-# @File : rule_engine
-# @Project : finance_recommendation
+# -*- coding: utf-8 -*-
 
 
 """
@@ -51,7 +47,7 @@ class Rule:
     #: 判定逻辑的闭包在构造时已经**捕获**了这些参数, 所以这里再存一份**不影响判定**。
     #: 存它的唯一目的是让**消费方能回读配置**: 例如 ``ComplianceAgent`` 的话术审查
     #: 需要取 NO_GUARANTEE 的 ``forbidden_words`` —— 界面上把词表改严之后, 话术审查
-    #: 必须跟着变, 否则就是"保存成功但设了个寂寞"(v0.11.1 / P1-2)。
+    #: 必须跟着变, 否则就是"保存成功但设了个寂寞"。
     params: Dict[str, Any] = field(default_factory=dict)
     #: 判定骨架 key (RISK_MATCH / NO_GUARANTEE / ...) —— 说明这条规则的判定逻辑出处
     skeleton: str = ""
@@ -110,10 +106,6 @@ class RuleEngine:
     def register_rule(self, rule: Rule):
         """注册规则"""
         self._rules[rule.rule_id] = rule
-
-    def unregister_rule(self, rule_id: str):
-        """注销规则"""
-        self._rules.pop(rule_id, None)
 
     def replace_all(self, rules: List[Rule]) -> int:
         """**原地**替换全部规则, 返回替换后的条数.
@@ -197,8 +189,8 @@ class RuleEngine:
 def create_default_rules() -> List[Rule]:
     """**内置**默认合规规则集 (5 条) —— 由规则骨架 + 默认参数生成.
 
-    v0.10.0 起规则的**定义**搬到了 ``tools/rule_skeletons.py`` + 数据库
-    (``compliance_rule`` 表), 这里退化成一层入口:
+    规则**定义**在 ``tools/rule_skeletons.py`` + 数据库 (``compliance_rule`` 表),
+    这里只是一层入口:
 
     · 连不上规则库 / 库为空 / 库里的规则全认不出来 → 用这份兜底, 并在
       ``/api/runtime_mode`` 的 ``rule_source`` 如实标注 ``builtin-fallback``

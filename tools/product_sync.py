@@ -210,7 +210,7 @@ class ProductSyncService:
     def _write_guard(self):
         """把 **load → merge → write** 整段串起来: 进程内线程锁 + 跨进程 flock.
 
-        为什么 "原子写" 还不够 (v0.11.1 / P1-5):
+        为什么 "原子写" 还不够:
             ``_atomic_write`` 只保证"文件不会出现半截", 但写序列之间没有互斥。
             两个写者交错时 —— 例如管理员在页面上传 Excel 的同时, cron 正在跑
             ``scripts/sync_products.py`` (独立进程):

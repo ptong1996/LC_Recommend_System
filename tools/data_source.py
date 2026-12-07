@@ -1,13 +1,9 @@
-# _*_ coding : utf-8 _*_
-# @Time : 2026/7/30 14:51
-# @Author : pengtong
-# @File : data_source
-# @Project : finance_recommendation
+# -*- coding: utf-8 -*-
 
 
 """数据源适配器 - 统一数据获取接口.
 
-历史: v1 仅 MockDataSource 一份实现. v2/v3 拆出独立模块:
+具体实现分散在独立模块中:
     - tools.local_data_source  — LocalJSONDataSource (本地 JSON 知识库)
     - tools.online_data        — OnlineDataClient + Router (联网公开数据)
     - tools.hybrid_data_source — HybridDataSource (上面两个的合并)
@@ -18,7 +14,7 @@
 或者:
     from tools import LocalJSONDataSource, HybridDataSource
 
-下面只保留最基础的接口契约 BaseDataSource 与一份完整的
+本模块只保留最基础的接口契约 BaseDataSource 与一份完整的
 Mock 实现 (供单元测试使用).
 """
 from abc import ABC, abstractmethod
@@ -56,8 +52,8 @@ class BaseDataSource(ABC):
         """按「归属经理 + 关键字」检索客户 —— **客户数据权限的唯一取数口**.
 
         为什么要有这个方法
-            ``customer`` 表里一直有 ``manager_id``, 但 v0.9.0 之前 API 层是
-            "遍历全部客户 ID 再逐条取档案"的写法, **没有任何 manager 维度**,
+            ``customer`` 表里一直有 ``manager_id``, 但若用"遍历全部客户 ID
+            再逐条取档案"的写法, **就没有任何 manager 维度**,
             于是经理 A 能查到经理 B 名下客户。行级权限必须在**取数**时就生效
             (而不是查完再在应用层筛, 那只是把越权数据搬进了内存)。
 
@@ -86,7 +82,7 @@ class BaseDataSource(ABC):
 class MockDataSource(BaseDataSource):
     """客户档案 + 行为事件 的 Mock 数据源.
 
-    v0.6 职责收窄: **只提供客户与行为数据**.
+    职责: **只提供客户与行为数据**.
         产品库已统一交给 tools.local_data_source.LocalJSONDataSource
         (data/products.json, 由 scripts/build_product_library.py 从业务 Excel 生成),
         所以这里不再内置产品, get_products() 返回空列表.
@@ -212,11 +208,11 @@ class MockDataSource(BaseDataSource):
     def _init_users(self) -> Dict[str, Dict]:
         """Mock 客户档案 — 理财经理视角: 客户号 / 姓名 / 风险等级 / 资产 / 持仓.
 
-        v0.5: 系统改为理财经理使用, 客户数量扩到 6 个, 覆盖不同风险等级与人生阶段,
-        便于演示"查客户 → 出推荐"的完整展业流程.
-        v0.9.0: 补 ``manager_id`` —— U001~U003 归 M001, U004~U006 归 M002,
-        与 MySQL 演示库的归属**保持一致**, 这样离线也能演示"经理只看到自己名下
-        客户"这条行级权限 (与 tools/auth.py 播种的演示账号 M001/M002 对齐).
+        6 个客户覆盖不同风险等级与人生阶段, 便于演示"查客户 → 出推荐"的
+        完整展业流程.
+        ``manager_id``: U001~U003 归 M001, U004~U006 归 M002, 与 MySQL 演示库
+        的归属**保持一致**, 这样离线也能演示"经理只看到自己名下客户"这条
+        行级权限 (与 tools/auth.py 播种的演示账号 M001/M002 对齐).
         """
         return {
             "U001": {

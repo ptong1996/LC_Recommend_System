@@ -164,13 +164,6 @@ def required(state: dict, key: str) -> Any:
     return state[key]
 
 
-def ensure_keys(state: dict, *keys: str):
-    """批量校验 required, 用于 agent 入口处的契约自检."""
-    missing = [k for k in keys if k not in state]
-    if missing:
-        raise KeyError(f"[STATE_CONTRACT] missing required keys: {missing}")
-
-
 def contract_snapshot(state: dict) -> Dict[str, Any]:
     """把 shared_state 渲染成可序列化的摘要 (供前端调试抽屉使用).
 

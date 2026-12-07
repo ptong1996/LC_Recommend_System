@@ -13,13 +13,14 @@
 覆盖同一个 JSON 文件. 服务端通过 ``tools/catalog_manager.py`` 感知变化并重建
 向量库/知识图谱 —— 本层只负责"读得到、读得对".
 
-v0.7 修复
-1. **筛选条件被吞**: 之前 ``get_products(filters)`` 只认 risk_level /
-   product_type / product_id, 于是 ``/api/products?keyword=&open_type=&series=
-   &sale_channel=`` 的筛选**全部静默失效** (永远返回全库). 现在统一委托给
-   ``LocalJSONDataSource._apply_filters`` —— 只有一份筛选实现.
-2. **meta 不透明**: 之前路由用 ``getattr(ds, "meta", None)`` 取数据日期,
-   Hybrid 层没有该属性 → 前端一直拿到 data_date=null. 现在补齐 meta /
+两条必须守住的约定
+1. **筛选不能被吞**: ``get_products(filters)`` 必须支持 risk_level /
+   product_type / product_id 之外的 keyword / open_type / series / sale_channel,
+   否则 ``/api/products?keyword=&open_type=&series=&sale_channel=`` 的筛选会
+   **静默失效** (永远返回全库). 统一委托给 ``LocalJSONDataSource._apply_filters``
+   —— 只有一份筛选实现.
+2. **meta 必须透出**: 路由用 ``getattr(ds, "meta", None)`` 取数据日期,
+   Hybrid 层若缺该属性, 前端就一直拿到 data_date=null. 因此补齐 meta /
    catalog_version / loaded_at.
 3. **权威字段漂移**: 之前写死 ``DEFAULT_AUTHORITATIVE``, 与产品库 _meta 里
    声明的 authoritative_fields 可能对不上 (同步新增字段后尤其明显). 现在优先
@@ -140,7 +141,7 @@ class HybridDataSource(BaseDataSource):
 
         ``strict=True`` 时**不吞**客户源的取数异常 —— 由调用方 (API 层) 决定
         是返回 503 还是照常展示。界面上的客户行为明细不能用"空列表"冒充
-        "该客户没有行为记录"。2026-09-17 生产审查 P1-2。
+        "该客户没有行为记录"。
         """
         if self.user_behavior is None:
             return []
@@ -222,7 +223,7 @@ class HybridDataSource(BaseDataSource):
                  self.catalog_version)
         return summary
 
-    # 兼容旧调用名 (v0.4 的 API/脚本仍在用)
+    # 兼容旧调用名
     def refresh_online(self, force: bool = False) -> Dict:
         return self.refresh(force=force)
 
@@ -232,18 +233,6 @@ class HybridDataSource(BaseDataSource):
         self._enriched_cache = {}
         self._by_id = {}
         return self.refresh()
-
-    def reload_if_changed(self) -> bool:
-        """磁盘产品库变了就重读 — 返回是否真的重载了.
-
-        定价很便宜 (一次 stat), 会被放在产品类请求的入口调用, 这样任何来源
-        (定时同步脚本 / CLI / 手工编辑) 写进 products.json 的内容都能立刻生效.
-        """
-        if not self.local.is_stale():
-            return False
-        log.info("检测到产品库文件变化 — 自动重载")
-        self.reload_local()
-        return True
 
     def _rebuild_local_only(self, local_products: List[Dict]) -> Dict:
         self._enriched_cache = {

@@ -20,8 +20,9 @@ from pydantic import BaseModel, Field
 # (它要 await 分块读上传流) —— 所以那两段重活必须搬进线程池, 见该函数内注释.
 from starlette.concurrency import run_in_threadpool
 
-from api.deps import (client_ip, get_current_manager, load_customer_or_404,
-                      manager_scope, require_admin, require_rule_admin)
+from api.deps import (client_ip, enforce_api_rate_limit, get_current_manager,
+                      load_customer_or_404, manager_scope, require_admin,
+                      require_rule_admin)
 from tools.auth import can_edit_rules, permissions_of
 from models.risk_level import risk_num
 from version import VERSION_LINE, __version__
@@ -43,12 +44,17 @@ log = logging.getLogger("lc_recommend_system.api.routes")
 
 #: 公开路由 — 只放"没有它就没法登录"和"探针"两类接口
 public_router = APIRouter()
-#: 业务路由 — 全部要求已登录身份
-router = APIRouter(dependencies=[Depends(get_current_manager)])
+#: 业务路由 — 全部要求已登录身份, 并施加按经理维度的读接口限流.
+#: 顺序有意义: ``get_current_manager`` 先把身份写进 ``request.state.manager``,
+#: 限流依赖才能取到 manager_id —— FastAPI 按声明顺序解析依赖.
+router = APIRouter(dependencies=[Depends(get_current_manager),
+                                 Depends(enforce_api_rate_limit)])
 #: 管理路由 — 额外要求 admin 角色 (破坏性操作)
-admin_router = APIRouter(dependencies=[Depends(require_admin)])
+admin_router = APIRouter(dependencies=[Depends(require_admin),
+                                       Depends(enforce_api_rate_limit)])
 #: 规则库管理路由 — 单独一个权限位 (can_manage_rules), 见 api/deps.py 的说明
-rule_admin_router = APIRouter(dependencies=[Depends(require_rule_admin)])
+rule_admin_router = APIRouter(dependencies=[Depends(require_rule_admin),
+                                           Depends(enforce_api_rate_limit)])
 
 #: 客户列表单次最多返回多少条
 USER_LIST_MAX_LIMIT = 100
@@ -1272,6 +1278,19 @@ def recommend(req: RecommendRequest, request: Request,
         raise HTTPException(
             status_code=503,
             detail="推荐处理失败, 请稍后重试; 若持续失败请联系管理员查看服务日志")
+
+    # 流水线熔断: 某个必需 Agent 失败时 orchestrator 会提前收工, 但**结果不是空的
+    # 推荐**, 而是"这次推荐根本没能算出来". 必须报错 —— 若当作 200 返回一个空列表,
+    # 界面上的表现是"已出 0 个推荐", 与"该客户确实没有合适产品"无法区分,
+    # 理财经理会据此对客户说"没有可买的", 那是事实性错误.
+    if not result.success:
+        log.error("推荐流水线失败 step=%s reason=%s (user=%s)",
+                  result.failed_step or "?", result.failure_reason, req.user_id)
+        raise HTTPException(
+            status_code=503,
+            detail=(f"推荐未完成（{result.failed_step or '未知步骤'} 阶段失败）: "
+                    f"{result.failure_reason or '内部错误'}。"
+                    f"请稍后重试；若持续失败请联系管理员查看服务日志。"))
 
     state.sessions[result.session_id] = result
 

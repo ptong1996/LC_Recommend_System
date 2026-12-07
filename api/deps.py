@@ -50,9 +50,34 @@ def _extract_token(request: Request) -> str:
     return ""
 
 
-def get_state(request: Request):
-    """当前进程的装配单例 (AppState) —— 路由里到处都用, 集中一处取."""
-    return request.app.state.lc
+def enforce_api_rate_limit(request: Request) -> None:
+    """读接口的通用限流 (按经理维度, 每分钟 ``per_user_per_minute`` 次).
+
+    挂在业务 router 上做**前置依赖**: 产品检索、客户查询这类接口量大且不产生
+    费用, 但同样是可被脚本刷的入口 —— 不设闸门时, 一个循环就足以把单进程的
+    GIL 占满, 让所有人的推荐一起变慢。
+
+    推荐接口不走这里 —— 它有自己的三层闸门 (全局 + 个人 + 并发), 见
+    ``api/routes.py::recommend``。
+    """
+    state = getattr(request.app.state, "lc", None)
+    limiter = getattr(state, "limiter", None) if state is not None else None
+    if limiter is None:
+        return
+    manager = getattr(request.state, "manager", None) or {}
+    ident = str(manager.get("manager_id") or "")
+    try:
+        allowed, wait = limiter.check_api(ident)
+    except Exception:                                        # noqa: BLE001
+        # 限流器自身故障不该把业务接口一起打挂 —— 记日志并放行
+        log.exception("读接口限流检查异常 (已放行)")
+        return
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=f"请求过于频繁，请 {wait} 秒后重试",
+            headers={"Retry-After": str(wait)},
+        )
 
 
 def get_authenticator(request: Request):
@@ -84,7 +109,7 @@ def get_current_manager(request: Request) -> Dict[str, Any]:
                                  "can_manage_rules": 1}
         return request.state.manager
 
-    # 1) 网关/SSO 注入的可信身份头 —— **必须来自白名单代理** (P1-8)
+    # 1) 网关/SSO 注入的可信身份头 —— **必须来自白名单代理**
     header = getattr(auth, "trusted_header", "") or ""
     if header:
         mid = (request.headers.get(header) or "").strip()

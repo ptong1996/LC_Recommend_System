@@ -13,7 +13,7 @@
     # 只读校验: 表 / 行数 / 产品 ID 是否都能在产品库里找到
     python3 scripts/build_customer_db.py --check
 
-    # 建理财经理登录账号 (v0.9.0 起没有账号谁也登不进来)
+    # 建理财经理登录账号 (没有账号谁也登不进来)
     python3 scripts/build_customer_db.py --seed-managers --manager-password 'Xx@123456'
     # 更推荐交互式设置口令 (不进 shell 历史):
     python3 scripts/manage_managers.py init
