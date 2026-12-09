@@ -17,7 +17,7 @@ from .base_agent import BaseAgent, AgentContext, AgentOutput, AgentStatus
 from tools.vector_store import BaseVectorStore, SearchResult
 from tools.llm_client import BaseLLMClient, LLMMessage
 from models.knowledge_graph import KnowledgeGraph, RelationType
-from models.risk_level import risk_num, allowed_levels, is_within
+from models.risk_level import risk_num, allowed_levels, is_within, canon
 from models.taxonomy import (
     GOAL_CN, RISK_PREF_CN, HORIZON_CN, LIQUIDITY_CN,
 )
@@ -104,8 +104,19 @@ class MatchingAgent(BaseAgent):
         # === 3. 用产品全量数据补全卡片信息 ===
         enriched = self._enrich(ranked_ids, merged)
 
-        # === 4. 截断到 top_k ===
-        final = enriched[: self.top_k]
+        # === 4. 截断 —— 按流动性档配额, 而不是纯按排名切前 N 个 ===
+        #
+        # 纯排名截断的问题: 本库 80% 是短/中锁定的固收, 排名前 5 常常全是同一档,
+        # 于是组合配置阶段必然有空档, "随时可取" 配 0%、"长期锁定" 配 0%。
+        # 改成: 每个有候选的档先保底 MIN_PER_TIER 只, 余量再按总排名补足。
+        # 这样既尊重相关性排序, 又保证分档能被填上。
+        # 只在「候选里真实存在」且「该客户允许配」的档之间分配名额。
+        # 允许的档位由风险等级决定 —— 与 portfolio_agent.BUCKET_BOUNDS_BY_RISK
+        # 同源, 避免"这里配了、那里又不让配"的口径打架。
+        allow = self._allowed_tiers_for(
+            (risk_assessment or {}).get("final_risk_level"))
+
+        final = self._truncate_by_tier(enriched, allow_tiers=allow)
 
         result = {
             "candidates_count": len(merged),
@@ -317,6 +328,28 @@ class MatchingAgent(BaseAgent):
 
         def _line(c: Dict) -> str:
             p = products_by_id.get(c["item_id"], {})
+            # 现金管理类产品没有净值时间序列（收益/回撤在库里是空的，会显示成 "-"），
+            # 它们的差异全在**功能规格**上：快赎额度、能否直接支付、理财夜市、
+            # 预约赎回用途。不把这几个字段给到模型，模型只能看到一串"-"，
+            # 自然排不出这类产品的价值 —— 实测就是这样被挤出推荐位的。
+            if p.get("is_cash_product"):
+                limit = p.get("fast_redeem_limit")
+                limit_txt = (f"{(limit / 10000):.0f}万/日" if isinstance(limit, (int, float))
+                             else "未标注")
+                flags = []
+                if p.get("supports_payment"): flags.append("可支付消费")
+                if p.get("night_market"):     flags.append("理财夜市")
+                if p.get("auto_payment"):     flags.append("自动支付免赎回")
+                if p.get("scheduled_redeem_label"):
+                    flags.append(f"预约赎回({p['scheduled_redeem_label']})")
+                if p.get("target_audience_label"):
+                    flags.append(p["target_audience_label"])
+                return (f"- {c['item_id']} | 现金管理类 | {p.get('risk_level') or '-'} "
+                        f"| 七日年化 {p.get('yield_7d_label') or '-'} "
+                        f"| 快赎上限 {limit_txt} "
+                        f"| 功能: {'、'.join(flags) if flags else '无特别功能'} "
+                        f"| {p.get('name') or '-'} | 现金类 |"
+                        f"{','.join(c.get('channels') or [])}")
             ret = p.get("annualized_return_1y")
             dd = p.get("max_drawdown_1y")
             return (
@@ -339,6 +372,17 @@ class MatchingAgent(BaseAgent):
         messages = [
             LLMMessage(role="system", content="""你是理财产品排序专家。根据客户需求和风险约束，对候选产品进行排序。
 候选行格式: 产品代码 | 分类 | 风险档位 | 开放方式 | 最短持有天数 | 近1年年化 | 近1年最大回撤 | 名称 | 召回通道
+
+其中「现金管理类」产品的行格式不同，为:
+产品代码 | 现金管理类 | 风险档位 | 七日年化 | 快赎上限 | 功能 | 名称 | 现金类 | 召回通道
+
+评估要点:
+- 现金管理类不比收益，比的是「这笔钱怎么随时取用」：快赎额度、能否直接支付、
+  理财夜市、预约赎回用途。客户表达"随时可能用钱/要能取出来/大额短期资金"时，
+  这类产品应当排在前面，并且快赎额度越大越贴合大额变现需求。
+- 净值型产品看收益与回撤是否匹配客户的期限与风险偏好。
+- 两类产品可以同时出现在结果里，不要因为某一类"没有收益数据"就一律排除。
+
 只输出重排后的产品代码, 按推荐程度从高到低。仅输出 JSON: {"ranked_ids": ["<产品代码>", ...]}"""),
             LLMMessage(role="user", content=(
                 f"用户需求: {json.dumps(intent, ensure_ascii=False)}\n"
@@ -409,6 +453,116 @@ class MatchingAgent(BaseAgent):
         # 话术由 orchestrator 在 pipeline 之后调 generator 回填
         card["recommendation"] = {}
         return card
+
+    @staticmethod
+    def _allowed_tiers_for(risk_level: Optional[str]) -> Optional[set]:
+        """该风险等级的客户**允许配置**哪些流动性档.
+
+        直接复用 portfolio_agent.BUCKET_BOUNDS_BY_RISK 的上下限表:
+        上限为 0 的档就是不配的档（如 PR1 的长期锁定）。这样"推荐阶段"
+        和"配置阶段"用的是同一份规则, 不会出现推荐给了、配置却压回 0 的割裂。
+
+        风险等级缺失/无法识别时返回 None —— 表示不做档位限制,
+        由下游的合规与配置逻辑兜底（宁可放宽也不误伤）。
+        """
+        if not risk_level:
+            return None
+        try:
+            from agents.portfolio_agent import BUCKET_BOUNDS_BY_RISK
+        except Exception:                                    # noqa: BLE001
+            return None
+        bounds = BUCKET_BOUNDS_BY_RISK.get(canon(risk_level))
+        if not bounds:
+            return None
+        allowed = set()
+        for t, (lo, hi) in bounds.items():
+            # 上下限都是 0 → 该档完全不配
+            if hi is not None and hi <= 0:
+                continue
+            allowed.add(t)
+        return allowed or None
+
+    def _truncate_by_tier(self, enriched: List[Dict],
+                          allow_tiers: Optional[set] = None) -> List[Dict]:
+        """按流动性档做配额截断 —— 每档保底, 余量按原排名补足.
+
+        **为什么要按档配额**
+        组合配置按「随时可取 / 短期锁定 / 长期锁定」分三档配比。若推荐列表
+        全挤在一档, 另外两档必然 0%, 组合看起来就只有一种产品。
+        本库 80% 是短/中锁定固收, 纯按相关性取前 5 几乎一定全是同一档。
+
+        **allow_tiers: 该客户允许配的档位**
+        不能只看"候选里有哪几档" —— 客户的风险档可能根本不该买某一档
+        （例如 PR1 客户不该碰长期锁定）。传了这个参数后:
+          * 配额只在允许的档之间分配, 不让不该买的档白占名额;
+          * 不在 allow_tiers 里的产品, 即使排名靠前也不会被选中。
+
+        规则:
+          1. 只在允许的档之间平分名额 (每档至少 2 只);
+          2. 按原排名顺序, 逐档取到配额为止;
+          3. 配额还没用完的, 交回"全局排名最优"补足, 直到预算。
+        """
+        if not enriched:
+            return []
+
+        def tier_of(p: Dict) -> str:
+            ot = str(p.get("open_type") or "")
+            days = p.get("min_hold_days")
+            if ot in ("每日开放", "灵活申赎"):
+                return "t0"
+            if isinstance(days, (int, float)) and days > 0:
+                return "t1" if days <= 90 else "t2"
+            if ot in ("定期开放", "投资周期"):
+                return "t2"
+            return "t1"
+
+        # 只在「候选里真实存在」且「该客户允许配」的档之间分配名额。
+        # 两者取交集: 候选里没有的档给名额是浪费; 客户不该买的档给名额是违规。
+        present = {tier_of(p) for p in enriched}
+        if allow_tiers:
+            usable = present & set(allow_tiers)
+            # 先把不该配的产品剔掉, 免得第 2 轮"全局补足"又把它们捞回来
+            enriched = [p for p in enriched if tier_of(p) in usable]
+        else:
+            usable = present
+        tiers = [t for t in ("t0", "t1", "t2") if t in usable]
+        if not tiers:
+            return enriched[: self.top_k]
+        if len(tiers) == 1:
+            return enriched[: self.top_k]
+
+        budget = max(self.top_k, 2 * len(tiers))   # 每档至少 2 只
+        per_tier = max(2, budget // len(tiers))
+
+        picked: List[Dict] = []
+        picked_ids = set()
+        used = {t: 0 for t in tiers}
+
+        # 第 1 轮: 按原排名, 给每档补到配额
+        for p in enriched:
+            if len(picked) >= budget:
+                break
+            t = tier_of(p)
+            if used.get(t, 0) >= per_tier:
+                continue
+            pid = p.get("product_id")
+            if pid in picked_ids:
+                continue
+            picked.append(p); picked_ids.add(pid); used[t] = used.get(t, 0) + 1
+
+        # 第 2 轮: 配额没填满的, 用全局最优补足
+        for p in enriched:
+            if len(picked) >= budget:
+                break
+            pid = p.get("product_id")
+            if pid in picked_ids:
+                continue
+            picked.append(p); picked_ids.add(pid)
+
+        # 恢复成排名顺序输出, 避免"先各档取一只"打乱相关性直觉
+        order = {p.get("product_id"): i for i, p in enumerate(enriched)}
+        picked.sort(key=lambda x: order.get(x.get("product_id"), 999))
+        return picked[:budget]
 
     def _enrich(self, ranked_ids: List[str], merged: List[Dict]) -> List[Dict]:
         """根据 ranked_ids 从 data_source 拉取产品全量信息.

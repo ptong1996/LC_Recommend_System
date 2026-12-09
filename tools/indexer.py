@@ -83,7 +83,8 @@ def index_products(store: BaseVectorStore,
                    llm_client: BaseLLMClient,
                    products: List[Dict],
                    kg=None,
-                   batch_size: Optional[int] = None) -> int:
+                   batch_size: Optional[int] = None,
+                   progress_cb=None) -> int:
     """把产品灌进向量库, 返回写入条数.
 
     Args:
@@ -93,6 +94,10 @@ def index_products(store: BaseVectorStore,
         kg:          可选. 传了就把产品在图谱上挂到的概念名一并写进文档,
                      让"教育储备/本金保护"这类抽象意图也能命中产品.
         batch_size:  单次 embed 的文本条数, 默认取 LC_LLM_EMBED_BATCH 或 10.
+        progress_cb: 可选回调 ``fn(done: int, total: int)``, 每批嵌入完成后调用.
+                     大数据量导入时用来给前端报进度 (3000 只要发 300 次请求,
+                     不给进度用户只能干等)。回调抛异常会被吞掉并把该回调摘除,
+                     绝不能让"报进度失败"把整次导入带崩。
 
     为什么要先把文档收集齐再批量 embed
     原先是对每个产品单独调 ``llm_client.embed([text])``. 用 mock 时无所谓 (纯内存),
@@ -134,6 +139,8 @@ def index_products(store: BaseVectorStore,
     # 两层都切的话容易切出半批, 反而更难排查. batch_size 显式给了才在这里切.
     step = batch_size or len(docs)
     written = 0
+    total = len(docs)
+    cb = progress_cb
     for start in range(0, len(docs), step):
         chunk_docs = docs[start:start + step]
         vectors = llm_client.embed(chunk_docs)
@@ -145,6 +152,13 @@ def index_products(store: BaseVectorStore,
             i = start + offset
             store.add(item_id=ids[i], embedding=embedding, metadata=metas[i])
             written += 1
+        # 进度回调 —— 失败不能影响主流程, 否则"报进度"会把导入带崩
+        if cb is not None:
+            try:
+                cb(written, total)
+            except Exception as e:                           # noqa: BLE001
+                log.warning("索引进度回调异常, 已停用该回调: %s", e)
+                cb = None
     return written
 
 

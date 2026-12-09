@@ -402,10 +402,25 @@ def _init_components(state: AppState, config: Optional[SystemConfig] = None) -> 
     user_behavior_source, customer_mode = build_customer_source(
         state.config.customer_db)
     state.customer_source = user_behavior_source
+    # 现金管理类产品（MySQL cash_product）—— 与净值型并进同一个产品池，
+    # 这样它们能走完整的召回 → 合规 → 组合链路，而不是只做静态展示。
+    cash_source = None
+    if customer_mode == "mysql":
+        try:
+            from tools.cash_product_source import CashProductSource
+            # 用 state.config 而不是入参 config —— 入参可能是 None
+            # （由 state.config = config or SystemConfig() 兜底）
+            cash_source = CashProductSource(state.config.customer_db)
+            log.info("现金类产品数据源已接入: %d 款",
+                     len(cash_source.get_products()))
+        except Exception as e:                                # noqa: BLE001
+            log.warning("现金类产品数据源初始化失败，本次不加载: %s", e)
+
     state.data_source = HybridDataSource(
         local=local_source,
         online_client=None,               # v0.5: 停用在线行情
         user_behavior_source=user_behavior_source,
+        cash_source=cash_source,
     )
     summary = state.data_source.refresh()
     if not getattr(state, "runtime_mode", None):

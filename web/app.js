@@ -23,6 +23,11 @@ const qsa = (sel) => Array.from(document.querySelectorAll(sel));
 //   · 客户姓名/自述         ← 来自数据库
 // 任何一条拼进 innerHTML 都是存储型/反射型 XSS。只转义**值**, 模板自带的标签结构别动。
 // (escAttr 是历史名字, 现在只是 esc 的别名, 语义完全相同。)
+// 轮询间隔用 —— 异步导入进度每秒查一次
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
 function esc(s) {
   return String(s == null ? "" : s)
     .replace(/&/g, "&amp;")
@@ -45,6 +50,12 @@ const COLOR = {
   lineNodeBg:  "#fff7ed",
   seriesNode:  "#db2777",
   seriesNodeBg:"#fdf2f8",
+  // 流动性三档配色: 绿(随时可取) → 蓝(短期锁定) → 橙(长期锁定)
+  // 用色阶表达"资金被锁的程度"，越暖锁得越久，比固定三色更易读
+  t0:        "#16a34a",
+  t1:        "#0891b2",
+  t2:        "#d97706",
+  // 旧桶色保留 —— 历史推荐日志里可能还有 stable/balanced/growth
   stable:    "#16a34a",
   balanced:  "#0891b2",
   growth:    "#d97706",
@@ -68,7 +79,45 @@ const GOAL_LABEL = {
   steady_income:       "稳健收益",
   capital_growth:      "资本增值",
   wealth_preservation: "本金保护",
+  // 这三个是 KG 的 PRIMARY_CONCEPTS 里也有的概念, 行为画像的"热概念"
+  // 会直接展示它们。缺了就会把 house_fund 这种 ID 印给客户看。
+  house_fund:          "购房储备",
+  marriage_fund:       "婚嫁储备",
+  big_purchase:        "大额消费",
+  // 真模型会自己编同义词 (实测见过 capital_appreciation)。
+  // 不加这几个别名, 界面就会把英文变量名直接印给客户看。
+  capital_appreciation: "资本增值",
+  wealth_growth:        "资本增值",
+  preservation:         "本金保护",
 };
+
+// 枚举值兜底翻译: 命中就返回中文, 没命中把下划线换空格并首字母大写,
+// 至少让人看出这是个"词"而不是一串机器标识符.
+function labelOf(map, v) {
+  if (v === null || v === undefined || v === "") return "—";
+  const key = String(v).trim().toLowerCase();
+  if (map[key]) return map[key];
+  // 宽松匹配: 去掉空格/连字符后比对, 兼容 capital-appreciation / Capital_Appreciation
+  const norm = key.replace(/[\s-]+/g, "_");
+  if (map[norm]) return map[norm];
+  return norm.replace(/_/g, " ").replace(/^\w/, c => c.toUpperCase());
+}
+
+// 投票备注的翻译: 后端写的是 "自述:moderate" / "画像:PR2" / "tilt=-1.00, 投诉1条".
+// 冒号后面那截常是枚举值, 逐个查表; 查不到就原样留着, 不改动其他部分。
+// 不套用 humanizeReason —— 那会把 == 和数字精度也一起改掉, 这里只翻词。
+function labelNote(text) {
+  if (!text) return "";
+  return String(text).replace(/([:：])\s*([A-Za-z_][A-Za-z0-9_-]*)\b/g, (m, sep, word) => {
+    for (const tbl of [RISK_PREF_LABEL, RISK_LEVEL_LABEL, GOAL_LABEL,
+                       BUCKET_LABEL, BEHAVIOR_LABEL, CHANNEL_LABEL,
+                       HORIZON_LABEL, LIQUIDITY_LABEL]) {
+      const hit = tbl[String(word).toLowerCase()];
+      if (hit) return `${sep}${hit}`;
+    }
+    return m;
+  });
+}
 // 产品分类 (监管口径: 按权益类与商品类资产占比划分)
 const PRODUCT_TYPE_LABEL = {
   cash_management: "现金管理类",
@@ -87,6 +136,51 @@ const RISK_LEVEL_LABEL = {
 };
 const HORIZON_LABEL = { short: "短期", mid: "中期", medium: "中期", long: "长期" };
 const LIQUIDITY_LABEL = { low: "低", medium: "中", high: "高" };
+
+// 组合策略名 —— 后端按"实际填了几档流动性"命名 (liquidity_3tier 等)
+const STRATEGY_LABEL = {
+  liquidity_3tier: "三档流动性组合",
+  liquidity_2tier: "两档流动性组合",
+  liquidity_1tier: "单档流动性组合",
+  defensive_cash:  "无产品·防御性空仓",
+};
+// 资产桶: 2026-12 起改按**流动性**分档, 不再按风险等级。
+// 旧口径(稳健/均衡/进取)在 89% 是固收的产品库里区分度太低,
+// 且 PR2 客户的"进取仓"合规上永远填不满。
+const BUCKET_LABEL = {
+  t0: "随时可取",   // 每日开放 / 灵活申赎
+  t1: "短期锁定",   // 最短持有 ≤ 90 天
+  t2: "长期锁定",   // 最短持有 > 90 天 / 定开 / 周期型
+};
+// 客户行为事件类型 —— 与 models/behavior.py::BehaviorEventType 一一对应。
+// 多一个少一个都会退化成显示英文原文, 改后端枚举时记得同步这张表。
+const BEHAVIOR_LABEL = {
+  view:          "浏览",
+  search:        "搜索",
+  compare:       "对比",
+  hold:          "持有",
+  purchase:      "购买",
+  complaint:     "投诉",
+  income_update: "更新收入",
+};
+
+// 召回通道 —— 每张推荐卡片上会标"这只产品是从哪几路找出来的",
+// 取值见 agents/matching_agent.py 的 metadata["source"]。
+const CHANNEL_LABEL = {
+  vector:         "语义",
+  knowledge_graph: "图谱",
+  graph:          "图谱",
+  rule:           "规则",
+  personalized:   "个性化",
+};
+
+// 风险投票的三个来源 —— 见 agents/risk_agent.py 的 _Vote.source。
+// 执行轨迹的 reasoning 里会原样出现 base/intent/behavior 这三个词。
+const VOTE_SOURCE_LABEL = {
+  base:     "画像",
+  intent:   "自述",
+  behavior: "行为",
+};
 
 // 多周期业绩的展示顺序与中文名 (键与产品库 returns/drawdowns/win_rates 对齐)
 const PERIOD_COLS = [
@@ -1061,6 +1155,33 @@ function impList(title, ids) {
             <span class="imp-cat-v">${head}${more}</span></div>`;
 }
 
+// 超时后核实"落库到底成没成".
+// 判据是 catalog_version 变了 —— 那个指纹由产品库内容算出, 内容一变就变,
+// 比"看产品数有没有变"可靠 (只改字段不改条数时条数不会动)。
+// 返回 null 表示无法确认 (查不到/指纹没变), 调用方据此仍按失败处理。
+// 接口结构: { status, catalog: { catalog_version, active_count, product_count, ... } }
+async function probeImportResult(catalogBefore) {
+  try {
+    const r = await apiFetch("/api/products/status", { _timeout: 15000 });
+    if (!r.ok) return null;
+    const cat = (await r.json()).catalog || {};
+    const now = cat.catalog_version;
+    if (!now) return null;
+    // 指纹和落库前一样 → 后端根本没动库, 说明确实失败
+    if (catalogBefore && now === catalogBefore) return null;
+    _catalogVersion = now;
+    const active = cat.active_count;
+    const total  = cat.product_count;
+    return {
+      summary: active != null
+        ? `产品库现有 ${active} 只在售${total != null && total !== active ? `（共 ${total} 只）` : ""}`
+        : "产品库已更新",
+    };
+  } catch (_) {
+    return null;   // 探测本身失败, 不改变原有判定
+  }
+}
+
 // 第 3 步: 真落库
 async function onConfirmImport() {
   const policy = $("imp-delist") && $("imp-delist").checked ? "deactivate" : "keep";
@@ -1072,17 +1193,121 @@ async function onConfirmImport() {
   const go = $("btn-imp-go");
   go.disabled = true;
   go.textContent = "⏳ 落库中…";
-  impBody(`<div class="imp-loading">⏳ 正在落库并重建知识图谱 / 向量索引…（产品较多时需要一会儿）</div>`);
+  impBody(progressHtml(0, null, "正在提交…"));
   impFoot("");
+
   let j;
+  // 记下落库前的指纹。失败分支要靠它判断"库到底改没改" —— 必须用这个快照,
+  // 不能现取 _catalogVersion (轮询期间它可能已被别的刷新改掉)
+  const catalogBefore = _catalogVersion;
   try {
-    j = await postImport(state.importFile, { dryRun: false, missingPolicy: policy });
+    // 异步接口: 上传+解析在请求内完成, 落库转到后台线程, 立即返回 task_id。
+    // 这样"等多久"不再由某个超时常量决定 —— 数据量再大也只是轮询次数变多。
+    j = await postImportAsync(state.importFile, policy);
   } catch (err) {
     impBody(`<div class="imp-err"><b>导入失败</b><div>${escAttr(err.message)}</div></div>`);
     impFoot(`<button class="btn-mini" id="btn-imp-back" type="button">返回</button>`);
     $("btn-imp-back").addEventListener("click", () => renderImportPreview(state.importPreview || {}));
     return;
   }
+
+  // 轮询直到 done / failed
+  const taskId = j.task_id;
+  let last = null;
+  let netErr = 0;
+  for (;;) {
+    await sleep(1000);
+    let d;
+    try {
+      const r = await apiFetch(`/api/products/import/progress/${taskId}`, { _timeout: 15000 });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      d = await r.json();
+      netErr = 0;
+    } catch (e) {
+      // 单次轮询失败不该直接判死 —— 任务在服务端照跑, 重试几次再说
+      netErr += 1;
+      if (netErr >= 5) {
+        impBody(`<div class="imp-err"><b>无法获取导入进度</b>
+          <div>已连续 5 次查询失败：${escAttr(e.message)}</div>
+          <div class="imp-dim" style="margin-top:6px">导入任务可能仍在后台执行。
+            请稍后刷新产品库查看结果，<b>不要立即重复导入</b>。</div></div>`);
+        impFoot(`<button class="btn-mini" id="btn-imp-back" type="button">返回</button>
+                 <button class="btn-mini" id="btn-imp-recheck" type="button">刷新产品库</button>`);
+        $("btn-imp-back").addEventListener("click", () => renderImportPreview(state.importPreview || {}));
+        $("btn-imp-recheck").addEventListener("click", async () => {
+          await refreshProductViews(); await loadProductStatus(); closeImportDialog();
+        });
+        return;
+      }
+      continue;
+    }
+
+    // 进度或文案有变化才重绘, 避免每秒无意义地重建 DOM (会让进度条动画抖动)
+    const sig = `${d.state}|${d.percent}|${d.message}|${d.done_units}`;
+    if (sig !== last) {
+      last = sig;
+      impBody(progressHtml(d.percent, d, d.message));
+    }
+
+    if (d.state === "done") {
+      renderImportSuccess(d.result || {});
+      return;
+    }
+    if (d.state === "failed") {
+      const msg = d.error || "未知原因";
+      // 失败也先核一次库: 任务可能已经写完库、只是刷新阶段抛错
+      const confirmed = await probeImportResult(catalogBefore);
+      if (confirmed) {
+        impBody(`
+          <div class="imp-done">✅ 数据已落库（后续步骤报错）</div>
+          <div class="imp-line">${escAttr(confirmed.summary || "")}</div>
+          <div class="imp-err" style="margin-top:10px"><b>但收尾阶段出错</b>
+            <div>${escAttr(msg)}</div>
+            <div class="imp-dim" style="margin-top:6px">产品已写入，但知识图谱/向量索引可能没刷新完。
+              请点「刷新数据」重跑一次刷新链，<b>不要重新导入文件</b>。</div></div>`);
+        impFoot(`<button class="btn-mini btn-warn" id="btn-imp-reload2" type="button">刷新数据</button>
+                 <button class="btn-mini" id="btn-imp-close4" type="button">关闭</button>`);
+        $("btn-imp-close4").addEventListener("click", closeImportDialog);
+        $("btn-imp-reload2").addEventListener("click", async () => {
+          closeImportDialog();
+          const rb = $("btn-refresh-products");
+          if (rb) rb.click();
+        });
+        await refreshProductViews();
+        await loadProductStatus();
+        return;
+      }
+      impBody(`<div class="imp-err"><b>导入失败</b><div>${escAttr(msg)}</div></div>`);
+      impFoot(`<button class="btn-mini" id="btn-imp-back" type="button">返回</button>`);
+      $("btn-imp-back").addEventListener("click", () => renderImportPreview(state.importPreview || {}));
+      return;
+    }
+  }
+}
+
+// 进度视图 —— indeterminate=true 时不确定百分比, 走不定长动画
+function progressHtml(percent, job, message) {
+  const known = typeof percent === "number" && percent > 0;
+  const pct = known ? Math.max(0, Math.min(100, percent)) : 0;
+  const units = job && job.total_units > 0
+    ? `<div class="imp-pg-msg">${job.done_units || 0} / ${job.total_units}</div>` : "";
+  return `
+    <div class="imp-progress">
+      <div class="imp-pg-head">
+        <span id="imp-pg-label">${escAttr(message || "正在处理…")}</span>
+        <span class="imp-pg-pct">${known ? pct.toFixed(0) + "%" : "—"}</span>
+      </div>
+      <div class="imp-pg-bar">
+        <b class="imp-pg-fill ${known ? "" : "indet"}" style="width:${pct}%"></b>
+      </div>
+      ${units}
+      <div class="imp-pg-note">导入在后台执行，可以离开这个页面 —— 完成后回来刷新即可。
+        重复点击不会加速，请耐心等待。</div>
+    </div>`;
+}
+
+// 结果视图 —— 与同步接口时代的展示保持一致
+function renderImportSuccess(j) {
   const rep = j.report || {};
   const rd = j.reload || {};
   impBody(`
@@ -1107,11 +1332,35 @@ async function onConfirmImport() {
   impFoot(`<button class="btn-mini btn-warn" id="btn-imp-close2" type="button">完成</button>`);
   $("btn-imp-close2").addEventListener("click", closeImportDialog);
   if (rd.catalog_version) _catalogVersion = rd.catalog_version;
-  await refreshProductViews();
-  await loadProductStatus();
+  refreshProductViews();
+  loadProductStatus();
+}
+
+// 提交异步导入 —— 只负责上传与拿到 task_id, 不等落库
+async function postImportAsync(file, missingPolicy) {
+  const fd = new FormData();
+  fd.append("file", file, file.name);
+  const q = new URLSearchParams({ missing_policy: missingPolicy });
+  const r = await apiFetch(`/api/products/import/async?${q}`, {
+    method: "POST", body: fd,
+    // 上传+解析本身只需几秒; 180s 够覆盖大文件的上传耗时, 落库已不在这个请求里
+    _timeout: 180000,
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.detail || `HTTP ${r.status}`);
+  return j;
 }
 
 // 上传一次 (dry_run 预检 / 真落库共用) —— multipart 交给浏览器自己设 boundary
+//
+// 超时按阶段分开设: 预检只解析表格, 几秒就回, 30s 默认值足够;
+// 真落库除了写库还要重建知识图谱与向量索引 (777 只产品全量重新嵌入),
+// 实测 40s 上下, 后续若产品更多还会更久 —— 所以给 180s。
+// 沿用 30s 会导致"后端其实已经成功、前端却报超时", 用户以为没导入,
+// 再点一次就重复落库, 这是最糟的失败模式。
+const IMPORT_DRY_RUN_TIMEOUT_MS   = 30000;
+const IMPORT_COMMIT_TIMEOUT_MS    = 180000;
+
 async function postImport(file, { dryRun, missingPolicy }) {
   const fd = new FormData();
   fd.append("file", file, file.name);
@@ -1119,7 +1368,11 @@ async function postImport(file, { dryRun, missingPolicy }) {
     dry_run: dryRun ? "true" : "false",
     missing_policy: missingPolicy,
   });
-  const r = await apiFetch(`/api/products/import?${q}`, { method: "POST", body: fd });
+  const r = await apiFetch(`/api/products/import?${q}`, {
+    method: "POST",
+    body: fd,
+    _timeout: dryRun ? IMPORT_DRY_RUN_TIMEOUT_MS : IMPORT_COMMIT_TIMEOUT_MS,
+  });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.detail || `HTTP ${r.status}`);
   return j;
@@ -2009,7 +2262,9 @@ function renderBehavior(j) {
   const tiltClass = tilt > 0 ? "tilt-pos" : (tilt < 0 ? "tilt-neg" : "");
   const tiltLabel = tilt > 0 ? `偏激进 +${tilt.toFixed(2)}` :
                     tilt < 0 ? `偏保守 ${tilt.toFixed(2)}` : `中性 ${tilt.toFixed(2)}`;
-  const hotHtml = (p.hot_concepts || []).map(c => `<span class="tag">${esc(c)}</span>`).join(" ") || "—";
+  // 热概念存的是 KG 概念 ID (education_fund 之类), 必须翻成中文再看给客户
+  const hotHtml = (p.hot_concepts || [])
+    .map(c => `<span class="tag">${esc(labelOf(GOAL_LABEL, c))}</span>`).join(" ") || "—";
 
   $("behavior-summary").innerHTML = `
     <div class="behavior-tile"><div class="label">风险倾向</div>
@@ -2028,7 +2283,7 @@ function renderBehavior(j) {
     const target = ev.product_id || (ev.product_ids || []).join(", ") || ev.query || "—";
     return `
       <div class="ev">
-        <span class="ev-type ${cls}">${esc(ev.type)}</span>
+        <span class="ev-type ${cls}">${esc(labelOf(BEHAVIOR_LABEL, ev.type))}</span>
         <span class="ev-msg" style="flex:1;">${esc(target)}</span>
         <span class="ev-ts">${esc(new Date(ev.timestamp).toLocaleDateString())}</span>
         <span style="font-family:monospace; color:${w<0?'var(--bad)':'var(--text-muted)'};">${w>0?'+':''}${esc(w)}</span>
@@ -2093,6 +2348,7 @@ async function onRecommend() {
     }
     renderRecommend(j);
     renderPortfolio(j);
+    renderCashProducts(j);
     renderTrace(j);
     renderDetail(j);
     switchTab("trace");
@@ -2223,7 +2479,7 @@ function renderRecommend(j) {
         <div class="rec-meta-cell"><span class="label">区间最大回撤</span><span class="value">${ddPct}</span></div>
       </div>
       <div class="rec-tags">
-        ${channels.map(c => `<span class="rec-tag">${esc(c)}</span>`).join("")}
+        ${channels.map(c => `<span class="rec-tag">${esc(labelOf(CHANNEL_LABEL, c))}</span>`).join("")}
       </div>
       <div class="rec-score">
         <span>召回通道 ${channels.length || 0}</span>
@@ -2246,45 +2502,92 @@ function renderPortfolio(j) {
   }
   $("portfolio-card").hidden = false;
   const p = j.portfolio;
-  $("portfolio-meta").textContent = `${p.strategy} · 期望收益 ${(p.expected_return*100).toFixed(2)}% · 波动 ${(p.expected_volatility*100).toFixed(2)}%`;
+  // strategy 是后端枚举 (dual_blend / growth), 直接印给客户看没意义
+  $("portfolio-meta").textContent = `${labelOf(STRATEGY_LABEL, p.strategy)} · 期望收益 ${(p.expected_return*100).toFixed(2)}% · 波动 ${(p.expected_volatility*100).toFixed(2)}%`;
 
-  // pie chart
+  // ---- 双环图：外环 = 目标配置，内环 = 实际持仓 ----
+  //
+  // 为什么要两个环：模板给出的是"应该配成什么样"(如稳健 25%)，但若该桶
+  // 没有合适产品，实际持仓会全部落在别的桶里。只画目标 = 骗人；
+  // 只画实际 = 看不出偏离了设计。两个一起画，偏离一眼可见。
   const canvas = $("portfolio-canvas");
   const ctx = canvas.getContext("2d");
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  const cx = canvas.width / 2, cy = canvas.height / 2, r = Math.min(canvas.width, canvas.height) / 2 - 10;
-  const buckets = ["stable", "balanced", "growth"];
-  const colors  = [COLOR.stable, COLOR.balanced, COLOR.growth];
-  let cur = -Math.PI / 2;
-  buckets.forEach((b, i) => {
-    const w = p.weights[b] || 0;
-    if (w <= 0) return;
-    const end = cur + w * 2 * Math.PI;
-    ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    ctx.arc(cx, cy, r, cur, end);
-    ctx.closePath();
-    ctx.fillStyle = colors[i];
-    ctx.fill();
-    cur = end;
-  });
-  // hole
-  ctx.beginPath();
-  ctx.arc(cx, cy, r * 0.55, 0, Math.PI * 2);
-  ctx.fillStyle = "#ffffff";
-  ctx.fill();
+  // 按 CSS 实际尺寸 × DPR 重设画布, 否则高分屏上双环边缘会发虚。
+  // CSS 定了 200×200, 这里只是让位图分辨率跟上, 逻辑坐标统一按 CSS 像素算。
+  const dpr = window.devicePixelRatio || 1;
+  const boxW = canvas.clientWidth || 200;
+  const boxH = canvas.clientHeight || 200;
+  if (canvas.width !== Math.round(boxW * dpr) || canvas.height !== Math.round(boxH * dpr)) {
+    canvas.width = Math.round(boxW * dpr);
+    canvas.height = Math.round(boxH * dpr);
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);   // 之后一律用 CSS 像素坐标
+  ctx.clearRect(0, 0, boxW, boxH);
+  const cx = boxW / 2, cy = boxH / 2;
+  const rOuter = Math.min(boxW, boxH) / 2 - 6;
+  // 桶顺序 = 资金被锁的程度由松到紧
+  const buckets = ["t0", "t1", "t2"];
+  const colors  = [COLOR.t0, COLOR.t1, COLOR.t2];
+  const target = p.weights_target || p.weights || {};
+  const actual = p.weights_actual || target;
 
-  // weight rows
-  $("portfolio-weights").innerHTML = buckets.map((b, i) => {
-    const w = p.weights[b] || 0;
-    if (w <= 0) return "";
+  const drawRing = (weights, rOut, rIn, alpha) => {
+    let cur = -Math.PI / 2;
+    buckets.forEach((b, i) => {
+      const w = Number(weights[b]) || 0;
+      if (w <= 0) return;
+      const end = cur + w * 2 * Math.PI;
+      ctx.beginPath();
+      ctx.arc(cx, cy, rOut, cur, end);
+      ctx.arc(cx, cy, rIn, end, cur, true);   // 反向画回来，形成环
+      ctx.closePath();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = colors[i];
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      cur = end;
+    });
+  };
+
+  drawRing(target, rOuter, rOuter * 0.72, 0.45);   // 外环：目标（淡）
+  drawRing(actual, rOuter * 0.68, rOuter * 0.38, 1.0);  // 内环：实际（实）
+
+  // 中心：实际最大的那个桶，让"钱主要在哪"一眼可见
+  const topB = buckets.reduce((a, b) => (Number(actual[b]) || 0) > (Number(actual[a]) || 0) ? b : a, "t0");
+  const topW = Number(actual[topB]) || 0;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = COLOR[topB] || "#334155";
+  ctx.font = "600 13px -apple-system, 'PingFang SC', sans-serif";
+  ctx.fillText(labelOf(BUCKET_LABEL, topB), cx, cy - 7);
+  ctx.fillStyle = "#0f172a";
+  ctx.font = "700 15px -apple-system, 'PingFang SC', sans-serif";
+  ctx.fillText(`${(topW * 100).toFixed(0)}%`, cx, cy + 11);
+
+  // ---- 权重对照表：目标 vs 实际，偏差超 5% 标黄 ----
+  const GAP_WARN = 0.05;
+  $("portfolio-weights").innerHTML = `
+    <div class="pw-head">
+      <span></span>
+      <span class="pw-col">目标</span>
+      <span class="pw-col">实际</span>
+    </div>` + buckets.map((b, i) => {
+    const t = Number(target[b]) || 0;
+    const a = Number(actual[b]) || 0;
+    if (t <= 0 && a <= 0) return "";
+    const gap = Math.abs(a - t) > GAP_WARN;
     return `
-      <div class="portfolio-weight-row" style="background:${colors[i]}11;">
-        <span><span class="bw" style="background:${colors[i]};"></span><span class="bn">${b}</span></span>
-        <span class="bv">${(w * 100).toFixed(1)}%</span>
+      <div class="portfolio-weight-row ${gap ? "gap-warn" : ""}" style="background:${colors[i]}11;">
+        <span><span class="bw" style="background:${colors[i]};"></span><span class="bn">${esc(labelOf(BUCKET_LABEL, b))}</span></span>
+        <span class="pw-t">${(t * 100).toFixed(1)}%</span>
+        <span class="pw-a">${(a * 100).toFixed(1)}%</span>
       </div>
     `;
-  }).join("");
+  }).join("") + `
+    <div class="pw-legend">
+      <span><i class="ring-outer"></i>外环 目标</span>
+      <span><i class="ring-inner"></i>内环 实际</span>
+    </div>`;
 
   // holdings
   $("portfolio-holdings").innerHTML = (p.suggested_holdings || []).map(h => `
@@ -2294,9 +2597,12 @@ function renderPortfolio(j) {
         <span class="h-w">${(h.weight * 100).toFixed(1)}%</span>
       </div>
       <div>${esc(h.name || "")}</div>
-      <div style="color:var(--text-muted); font-size:11px;">${esc(h.bucket)} · ${esc(h.issuer || "")}</div>
+      <div style="color:var(--text-muted); font-size:11px;">${esc(labelOf(BUCKET_LABEL, h.bucket))} · ${esc(h.issuer || "")}</div>
     </div>
   `).join("") || '<div class="empty">无可建仓标的</div>';
+
+  // 配置说明 —— 面向理财经理, 讲清"为什么这样配、哪里跟目标不一样"
+  renderPortfolioRationale(p.rationale);
 
   // constraints
   $("portfolio-constraints").innerHTML = (p.constraints || []).map(c =>
@@ -2304,35 +2610,265 @@ function renderPortfolio(j) {
   ).join("");
 }
 
+// ---- 现金管理类产品 ----
+//
+// 与净值型产品**故意用不同的展示方式**：
+//   * 净值型产品按"推荐分"排序，回答"投什么"；
+//   * 现金类产品**不排序**，回答"这笔钱怎么随时取用"。
+// 产品文档的结论是"收益不是决定项，产品的分工是靠功能和场景划出来的"，
+// 若强行按分数排出一二三，等于把四个不同用途的工具拉成一条赛道比快慢。
+// 所以这里按用途分组展示，让理财经理按客户场景自己挑。
+const CASH_PURPOSE_GROUPS = [
+  { key: "daily",  label: "日常花用",   hint: "需要能直接支付、随时变现" },
+  { key: "large",  label: "大额变现",   hint: "手上有大额短期资金要随时取出" },
+  { key: "salary", label: "代发工资",   hint: "工资入账，自动支付无需赎回" },
+  { key: "plan",   label: "确定用途",   hint: "保险验资、还房贷等有明确时点的支出" },
+];
+
+function cashPurpose(p) {
+  // 一款产品可能同时符合多个用途，按最强特征归类（用于分组标签，不排除它）
+  if (p.scheduled_redeem && p.scheduled_redeem.length) return "plan";
+  if (p.target_audience === "payroll") return "salary";
+  if ((p.fast_redeem_limit || 0) >= 500000) return "large";
+  if (p.supports_payment) return "daily";
+  return "daily";
+}
+
+function renderCashProducts(j) {
+  const card = $("cash-card");
+  if (!card) return;
+  const all = j.recommendations || [];
+  const cash = all.filter(r => r.is_cash_product);
+
+  // 没有命中现金类就整卡隐藏 —— 空着反而占位置、还让人以为漏了什么
+  if (!cash.length) {
+    card.hidden = true;
+    return;
+  }
+  card.hidden = false;
+
+  const liq = (j.intent || {}).liquidity_need;
+  const LIQ_CN = { high: "高", medium: "中", low: "低" };
+  $("cash-meta").textContent =
+    `${cash.length} 款可用` +
+    (liq ? ` · 客户流动性需求「${LIQ_CN[liq] || liq}」` : "") +
+    ` · 按用途挑，不按收益排`;
+
+  $("cash-list").innerHTML = cash.map(p => {
+    const limit = p.fast_redeem_limit;
+    const limitTxt = limit == null ? "—"
+      : (limit >= 10000 ? `${(limit / 10000).toFixed(0)} 万` : `${limit.toLocaleString()} 元`);
+    const feats = (p.features || [])
+      .map(f => `<li>${esc(f)}</li>`).join("");
+    const flags = [
+      p.supports_payment ? "可支付消费" : null,
+      p.night_market    ? "理财夜市"   : null,
+      p.auto_payment    ? "自动支付"   : null,
+      p.scheduled_redeem_label ? `预约赎回·${p.scheduled_redeem_label}` : null,
+    ].filter(Boolean);
+
+    return `
+      <div class="cash-item">
+        <div class="cash-head">
+          <span class="cash-name">${esc(p.name)}</span>
+          ${p.short_label ? `<span class="cash-tag">${esc(p.short_label)}</span>` : ""}
+          <span class="cash-yield">${esc(p.yield_7d_label || "—")}</span>
+        </div>
+        <div class="cash-rows">
+          <div class="cash-row"><span class="k">快赎额度</span><span class="v">每日 ${esc(limitTxt)}</span></div>
+          ${flags.length ? `<div class="cash-row"><span class="k">功能</span>
+            <span class="v">${flags.map(f => `<i class="cash-chip">${esc(f)}</i>`).join("")}</span></div>` : ""}
+          ${p.target_audience_label ? `<div class="cash-row"><span class="k">客群</span>
+            <span class="v note">${esc(p.target_audience_label)}</span></div>` : ""}
+        </div>
+        ${feats ? `<details class="cash-more"><summary>功能明细</summary><ul>${feats}</ul></details>` : ""}
+      </div>`;
+  }).join("") + `
+    <div class="cash-note">
+      七日年化为产品披露口径，与净值型产品的「近 1 年/近 6 月」年化不同，<b>不参与跨类排序</b>。
+    </div>`;
+}
+
+// 「为什么这样配」区块.
+// 后端 rationale.lines 已经是给理财经理看的口径（可以说"库内无 PR1 产品"），
+// 前端只负责排版，不再改写措辞 —— 两处各写一套很容易慢慢说岔。
+function renderPortfolioRationale(r) {
+  const box = $("portfolio-rationale");
+  if (!box) return;
+  if (!r || !(r.lines || []).length) {
+    box.innerHTML = "";
+    return;
+  }
+  const gaps = r.bucket_gap || [];
+  box.innerHTML = `
+    <details class="pf-rationale" ${gaps.length ? "open" : ""}>
+      <summary>配置说明${gaps.length ? `<span class="pf-gap-badge">${gaps.length} 处偏离目标</span>` : ""}</summary>
+      <ol class="pf-lines">
+        ${r.lines.map(l => `<li>${esc(l)}</li>`).join("")}
+      </ol>
+    </details>
+  `;
+}
+
 // ================================================================== //
 // 渲染: 执行轨迹
 // ================================================================== //
-function renderTrace(j) {
-  const steps = ["intent_recognition", "risk_assessment", "product_matching",
-                 "compliance_check", "portfolio_allocation"];
-  const friendly = {
-    intent_recognition:    "① 意图识别",
-    risk_assessment:       "② 风险评估",
-    product_matching:      "③ 产品匹配",
-    compliance_check:      "④ 合规审查",
-    portfolio_allocation:  "⑤ 组合配置",
-  };
-  const execByStep = {};
-  (j.execution_log || []).forEach(e => execByStep[e.step] = e);
+// 步骤元数据: 名称 + 一句话说明"这一步在干什么".
+// 说明文字是给不看代码的人看的 —— 原界面只有 reasoning 原文, 里面夹着
+// education_fund / conf=0.90 这类内部标识, 客户看不懂。
+const TRACE_STEPS = [
+  ["intent_recognition",   "意图识别", "把客户一句话解析成投资目标与约束"],
+  ["risk_assessment",      "风险评估", "画像 / 自述 / 行为加权, 定出可投档位"],
+  ["product_matching",     "产品匹配", "多路召回并排, 选出最贴合的几只"],
+  ["compliance_check",     "合规审查", "逐只过规则闸门, 该拦的当场拦下"],
+  ["portfolio_allocation", "组合配置", "按风险档分桶配比, 校验集中度"],
+];
 
-  const html = steps.map(stp => {
-    const log = execByStep[stp] || { status: "skipped", time_ms: 0 };
-    const isOk = log.status === "completed";
+// 状态词的展示映射: 后端回的是英文枚举, 界面上直接印 completed 很粗糙.
+const TRACE_STATUS_TEXT = {
+  completed: "完成",
+  skipped:   "跳过",
+  error:     "失败",
+  degraded:  "降级",
+  partial:   "部分完成",
+};
+
+// 耗时格式化: 7694.22 ms 读起来费劲, 超过 1 秒就换成秒.
+function fmtMs(ms) {
+  const v = Number(ms) || 0;
+  if (v >= 1000) return `${(v / 1000).toFixed(2)} s`;
+  return `${v.toFixed(v >= 100 ? 0 : 2)} ms`;
+}
+
+// 把 reasoning 里对客户无意义的内部片段转成人话.
+// 不丢信息: 原文仍挂在元素的 title 上, 鼠标悬停可见.
+function humanizeReason(text) {
+  if (!text) return "";
+  let s = String(text);
+  // [base=3.0,intent=2.5,behavior=4.1666666666666667]
+  //   -> 三项打分 画像 3.00 · 自述 2.50 · 行为 4.17
+  // 单独抽出来是因为方括号里是浮点尾巴重灾区, 直接正则收敛会连相邻文字一起吃掉.
+  s = s.replace(/\[([^\]]*=[^\]]*)\]/g, (_, inner) => {
+    const parts = inner.split(",")
+      .map(kv => kv.split("=").map(x => x.trim()))
+      .filter(kv => kv.length === 2)
+      .map(([k, v]) => {
+        const n = Number(v);
+        const name = VOTE_SOURCE_LABEL[k] || k;
+        return `${name} ${Number.isFinite(n) ? n.toFixed(2) : v}`;
+      });
+    return parts.length ? `三项打分 ${parts.join(" · ")}` : inner;
+  });
+  // 桶名: "t0:30%, t1:45%, t2:25%" -> "随时可取 30% · 短期锁定 45% · 长期锁定 25%"
+  // 旧键 (stable/balanced/growth) 一并保留 —— 历史推荐日志里还有那种写法
+  // 分隔符统一成 · —— 保留原有的 "%, " 会和中文正文混在一起显得生硬
+  s = s.replace(/\b(t0|t1|t2|stable|balanced|growth)\s*:\s*([0-9.]+)\s*%/g,
+    (_, b, pct) => `${BUCKET_LABEL[b] || b} ${pct}%`);
+  s = s.replace(/(随时可取|短期锁定|长期锁定|稳健仓|均衡仓|进取仓)\s+([0-9.]+%)[,;]\s*(?=(随时可取|短期锁定|长期锁定|稳健仓|均衡仓|进取仓))/g,
+    "$1 $2 · ");
+  // 概念 ID 单独出现时翻成中文: "投资目标: education_fund" -> "投资目标: 教育储备"
+  s = s.replace(/\b([a-z]+(?:_[a-z]+)+)\b/g, m => {
+    if (GOAL_LABEL[m]) return GOAL_LABEL[m];
+    if (BUCKET_LABEL[m]) return BUCKET_LABEL[m];
+    if (VOTE_SOURCE_LABEL[m]) return VOTE_SOURCE_LABEL[m];
+    return m;
+  });
+  // 置信度已经单独做成标签了, 这里从正文里去掉, 避免同一数字出现两次
+  s = s.replace(/\s*\(?\s*conf\s*=\s*[0-9.]+\s*\)?/gi, "");
+  // 其余浮点尾巴, 保留到两位
+  s = s.replace(/\d+\.\d{4,}/g, m => Number(m).toFixed(2));
+  // 清理替换后可能残留的重复空格与悬空箭头
+  s = s.replace(/\s{2,}/g, " ").replace(/\s*(->|→)\s*$/, "").trim();
+  return s;
+}
+
+// 从 reasoning 里抽出置信度, 单独做成小标签, 不再混在正文里
+function extractConf(text) {
+  const m = String(text || "").match(/conf\s*=\s*([0-9.]+)/i);
+  return m ? Number(m[1]) : null;
+}
+
+function renderTrace(j) {
+  const execByStep = {};
+  (j.execution_log || []).forEach(e => { execByStep[e.step] = e; });
+
+  const rows = TRACE_STEPS.map(([key, name, hint], i) => {
+    const log = execByStep[key] || { status: "skipped", time_ms: 0 };
+    const status = log.status || "skipped";
+    const isOk = status === "completed";
+    // 三种状态分开渲染: 跳过不是错误, 用红色会让人以为系统坏了
+    const isErr = status === "error" || status === "degraded" || status === "partial";
+    const isSkip = !isOk && !isErr;
+    const tone = isOk ? "ok" : (isErr ? "bad" : "skip");
+
+    const rawReason = log.reasoning || "";
+    const reason = humanizeReason(rawReason);
+    const conf = extractConf(rawReason);
+    // confidence 字段优先, 没有再从 reasoning 里捞
+    const confVal = Number.isFinite(Number(log.confidence)) && Number(log.confidence) > 0
+      ? Number(log.confidence) : conf;
+
+    const marker = `<div class="trace-marker ${isOk ? "completed" : (isErr ? "error" : "")}">${i + 1}</div>`;
+
+    const meta = [
+      `<span class="tr-pill ${tone}">${esc(TRACE_STATUS_TEXT[status] || status)}</span>`,
+      `<span class="tr-dur">${fmtMs(log.time_ms)}</span>`,
+      // 跳过/失败没有置信度可言, 不显示比显示 0% 诚实
+      isOk && confVal !== null && confVal !== undefined
+        ? `<span class="tr-conf">置信度 ${(confVal * 100).toFixed(0)}%</span>` : "",
+    ].join("");
+
+    // 无 reasoning 时:
+    //   跳过 -> 说明"为什么这一步没跑", 不要再复述 hint (标题旁已经有了)
+    //   失败 -> 提示去看日志, 不要留白
+    let emptyText = "";
+    if (!reason) {
+      if (isSkip) emptyText = "前置环节未完成，本步骤未执行";
+      else if (isErr) emptyText = "未返回失败原因，请查看服务端日志";
+    }
+    const detail = reason
+      ? `<div class="trace-reason" title="${esc(rawReason)}">${esc(reason)}</div>`
+      : (emptyText ? `<div class="trace-reason tr-empty">${esc(emptyText)}</div>` : "");
+
     return `
-      <div class="trace-row ${isOk ? "" : "trace-bad"}">
-        <span class="tr-step">${esc(friendly[stp] || stp)}</span>
-        <span class="tr-status ${isOk ? 'ok' : 'bad'}">${esc(log.status)}</span>
-        <span class="tr-time">${(log.time_ms || 0).toFixed(2)} ms</span>
-        <span class="tr-reason">${esc(log.reasoning || "")}</span>
+      <div class="trace-step ${isErr ? "trace-step-bad" : ""}${isSkip ? " trace-step-skip" : ""}">
+        ${marker}
+        <div class="trace-body">
+          <div class="trace-head">
+            <div>
+              <span class="trace-name">${esc(name)}</span>
+              <span class="trace-hint">${esc(hint)}</span>
+            </div>
+            <div class="tr-meta">${meta}</div>
+          </div>
+          ${detail}
+        </div>
       </div>
     `;
   }).join("");
-  $("trace-view").innerHTML = html;
+
+  // 底部汇总: 总耗时 + 最慢环节.
+  // 最慢环节必须把失败步骤也算进去 —— 失败那步往往才是最耗时的,
+  // 只统计 completed 会指向一个根本不是瓶颈的环节 (实测踩过).
+  const logs = (j.execution_log || []).filter(e => (Number(e.time_ms) || 0) > 0);
+  const total = Number(j.total_time_ms)
+    || (j.execution_log || []).reduce((a, e) => a + (Number(e.time_ms) || 0), 0);
+  let slowest = "";
+  if (logs.length) {
+    const top = logs.reduce((a, b) => (Number(a.time_ms) || 0) >= (Number(b.time_ms) || 0) ? a : b);
+    const nm = (TRACE_STEPS.find(s => s[0] === top.step) || [])[1] || top.step;
+    // 瓶颈落在失败步骤上时, 明说"含失败耗时", 免得读者误解
+    const tag = top.status === "completed" ? "" : "，含失败耗时";
+    slowest = `最慢环节：${nm}（${fmtMs(top.time_ms)}${tag}）`;
+  }
+  const foot = `
+    <div class="trace-foot">
+      <span class="tf-total">总耗时 ${fmtMs(total)}</span>
+      ${slowest ? `<span class="tf-slow">${esc(slowest)}</span>` : ""}
+      <span class="tf-note">耗时含模型调用与向量检索；本地模式下通常为毫秒级</span>
+    </div>`;
+
+  $("trace-view").innerHTML = rows + foot;
 }
 
 // ================================================================== //
@@ -2343,68 +2879,161 @@ function renderDetail(j) {
   const risk   = j.risk   || {};
   const compl  = j.compliance || {};
 
-  let html = "";
-  html += section("意图识别", `
-    <table class="kv">
-      <tr><td>投资目标</td><td>${esc(GOAL_LABEL[intent.investment_goal] || intent.investment_goal || "—")}</td></tr>
-      <tr><td>投资期限</td><td>${esc(HORIZON_LABEL[intent.time_horizon] || intent.time_horizon || "—")}</td></tr>
-      <tr><td>风险偏好</td><td>${esc(RISK_PREF_LABEL[intent.risk_preference] || intent.risk_preference || "—")}</td></tr>
-      <tr><td>流动性需求</td><td>${esc(LIQUIDITY_LABEL[intent.liquidity_need] || intent.liquidity_need || "—")}</td></tr>
-      <tr><td>置信度</td><td>${(intent.confidence || 0).toFixed(2)}</td></tr>
-    </table>
+  // ---- 意图识别: 用色块卡片, 不用裸表格 ----
+  const intentCells = [
+    ["投资目标", labelOf(GOAL_LABEL, intent.investment_goal)],
+    ["投资期限", labelOf(HORIZON_LABEL, intent.time_horizon)],
+    ["风险偏好", labelOf(RISK_PREF_LABEL, intent.risk_preference)],
+    ["流动性",   labelOf(LIQUIDITY_LABEL, intent.liquidity_need)],
+  ].map(([k, v]) => `<div class="dt-cell"><span class="dt-k">${esc(k)}</span><span class="dt-v">${esc(v)}</span></div>`).join("");
+
+  const intentConf = Number(intent.confidence || 0);
+  // 置信度独立一行, 与四宫格上下排列 —— 这是原本的样式, 保持不动。
+  let html = section("意图识别", `
+    <div class="dt-grid">${intentCells}</div>
+    ${meterLine("解析置信度", intentConf, confTone(intentConf))}
   `);
 
-  const votes = (risk.votes || []).map(v => `
-    <tr><td>${esc(v.source)}</td><td>${v.score.toFixed(2)}</td><td>${v.weight.toFixed(2)}</td><td>${esc(v.note || "")}</td></tr>
-  `).join("");
+  // ---- 风险评估 ----
+  // 这里的核心信息是"最终可投上限", 必须一眼看到, 不能被表格淹掉。
+  const lvl = risk.final_risk_level || "—";
+  const rType = risk.risk_type_label || "";
+  const votes = risk.votes || [];
+
+  const ctx = risk.assessment_context || {};
+  // market_factor 恒为 null（未接入）。**不显示** —— 显示"市场因子: —"
+  // 会让人以为"算出来是空值", 实际是根本没接。缺就缺着, 不装作有。
+  const ctxBits = [];
+  if (ctx.debt_ratio !== undefined) ctxBits.push(`负债率 ${(Number(ctx.debt_ratio) * 100).toFixed(0)}%`);
+  if (ctx.liquidity_need) ctxBits.push(`流动性 ${LIQUIDITY_LABEL[ctx.liquidity_need] || ctx.liquidity_need}`);
+  if (ctx.behavior_risk_tilt !== undefined && Number(ctx.behavior_risk_tilt) !== 0) {
+    ctxBits.push(`行为倾斜 ${Number(ctx.behavior_risk_tilt).toFixed(2)}`);
+  }
+
+  // 投票表: 一行一票, 五列对齐.
+  // 四个维度(来源/分数条/分数/权重/备注)原本占两行, 压成一行后
+  // 三票从 131px 降到 ~60px。备注放最后一列, 空间不够就换行,
+  // 但仍属于本行 —— 视觉上不会误认为属于下一票。
+  const voteRows = votes.map(v => {
+    const w = Number(v.weight) || 0;
+    const s = Number(v.score) || 0;
+    const pct = Math.max(0, Math.min(100, (s / 4) * 100));   // 分数 0-4 映射
+    return `
+      <div class="vt-line">
+        <span class="vt-src">${esc(labelOf(VOTE_SOURCE_LABEL, v.source))}</span>
+        <span class="vt-bar" title="分数 ${s.toFixed(2)} / 4，权重 ${w.toFixed(2)}">
+          <i class="vt-fill" style="width:${pct}%"></i>
+        </span>
+        <span class="vt-num">${s.toFixed(2)}</span>
+        <span class="vt-w">${w.toFixed(2)}</span>
+        <span class="vt-note">${esc(labelNote(v.note))}</span>
+      </div>
+    `;
+  }).join("");
+
+  const adj = Number(risk.adjustment) || 0;
+  const adjCls = adj < 0 ? "down" : (adj > 0 ? "up" : "");
+
   html += section("风险评估", `
-    <div class="risk-tag">最终等级: <b>${esc(risk.final_risk_level || "—")}</b> · 置信度 ${(risk.confidence || 0).toFixed(2)}</div>
-    <table class="kv">
-      <tr><td>基础分</td><td>${(risk.base_risk_score || 0).toFixed(2)} (${esc(risk.base_risk_level || "—")})</td></tr>
-      <tr><td>用户自述</td><td>${esc(risk.user_declared || "—")}</td></tr>
-      <tr><td>行为推断</td><td>${esc(risk.behavior_inferred || "—")}</td></tr>
-      <tr><td>综合调整</td><td>${(risk.adjustment || 0).toFixed(2)}</td></tr>
-    </table>
-    ${risk.needs_review ? `<div class="warn">客户自述风险偏好高于风险测评结果 —— 可投上限已按测评档位封顶（不会放宽），建议人工复核或安排重新测评。</div>` : ""}
-    <h4 style="margin-top:8px;">投票详情</h4>
-    <table class="kv"><tr><th>来源</th><th>分数</th><th>权重</th><th>备注</th></tr>${votes}</table>
+    <div class="risk-hero">
+      <div class="rh-level">${esc(lvl)}</div>
+      <div class="rh-side">
+        <div class="rh-type">${esc(rType || lvl)}</div>
+        <div class="rh-sub">最终可投档位上限</div>
+      </div>
+      <div class="rh-kpi">
+        <div class="rh-k"><span>置信度</span><b>${(Number(risk.confidence || 0) * 100).toFixed(0)}%</b></div>
+        <div class="rh-k"><span>综合调整</span><b class="${adjCls}">${(adj > 0 ? "+" : "") + adj.toFixed(2)}</b></div>
+      </div>
+    </div>
+
+    <div class="vt-table">
+      <div class="vt-line vt-head">
+        <span>来源</span><span>分数 0–4</span><span>分值</span><span>权重</span><span>备注</span>
+      </div>
+      ${voteRows || '<div class="dt-empty">无投票数据</div>'}
+      <div class="vt-base">
+        基准：基础分 ${(Number(risk.base_risk_score) || 0).toFixed(2)}
+        （${esc(risk.base_risk_level || "—")}）
+        <i>·</i> 自述 ${esc(risk.user_declared || "—")}
+        <i>·</i> 行为推断 ${esc(risk.behavior_inferred || "—")}
+        ${ctxBits.length ? `<br>参考：${esc(ctxBits.join("　·　"))}` : ""}
+      </div>
+    </div>
+
+    ${risk.needs_review ? `<div class="dt-warn">⚠️ 客户自述偏好高于测评结果 —— 可投上限已按测评档位封顶（<b>不会放宽</b>），建议人工复核或重新测评。</div>` : ""}
   `);
 
-  // 通道权重
-  const execLog = (j.execution_log || []).find(e => e.step === "product_matching");
+  // ---- 多路召回 ----
+  // 原来底部还有个「技术细节」折叠框显示 agent_writes 的键名
+  // (matched_products / behavior_boosted) —— 那是智能体间传参用的状态键,
+  // 对理财经理没有任何意义, 已移除。
+  const boosted = (j.behavior_boosted || []).length > 0;
   html += section("多路召回", `
-    <p>本次召回 ${j.recommendations.length} 个产品 · 使用个性化召回: <b>${j.behavior_boosted?.length ? "是" : "否"}</b></p>
-    ${execLog ? `<p style="color:var(--text-muted);font-size:11px;">agent_writes = ${esc((execLog.agent_writes || []).join(", "))}</p>` : ""}
+    <div class="dt-grid">
+      <div class="dt-cell"><span class="dt-k">推荐支数</span><span class="dt-v">${j.recommendations.length} 支</span></div>
+      <div class="dt-cell"><span class="dt-k">个性化通道</span>
+        <span class="dt-v">${boosted ? `<b class="on">已启用</b>（${j.behavior_boosted.length} 项行为加权）` : "未启用"}</span></div>
+    </div>
   `);
 
-  // 合规
+  // ---- 合规审查 ----
   const blocked = compl.blocked_products || [];
   const flagged = compl.flagged_products || [];
   const approvedN = j.recommendations.length;
   // 合规闸门降级必须显式 —— 与 LLM/客户库那套一致: "闸门没把关"和"闸门说没问题"
   // 在界面上长得一样, 是最不能接受的失败模式 (P1-3)。
   const complDegraded = compl.compliance_degraded
-    ? `<div class="alert">⚠️ 合规闸门处于**降级**状态：${
+    ? `<div class="dt-bad">合规闸门处于<b>降级</b>状态：${
          esc(compl.degraded_message || compl.degraded_reason || "规则库不可用")
        }</div>`
     : "";
+
+  // 通过/拦截/告警做成三个计数块, 比表格一行一个数字直观
+  const gate = (num, label, tone) =>
+    `<div class="gate ${tone}"><span class="gate-n">${num}</span><span class="gate-l">${esc(label)}</span></div>`;
+
   html += section("合规审查", `
-    <table class="kv">
-      <tr><td>通过</td><td><b>${approvedN}</b></td></tr>
-      <tr><td>拦截</td><td>${blocked.length}</td></tr>
-      <tr><td>告警</td><td>${flagged.length}</td></tr>
-    </table>
+    <div class="gate-row">
+      ${gate(approvedN, "通过", "ok")}
+      ${gate(blocked.length, "拦截", blocked.length ? "bad" : "mute")}
+      ${gate(flagged.length, "告警", flagged.length ? "warn" : "mute")}
+    </div>
     ${complDegraded}
-    ${blocked.length ? `<div class="alert">${blocked.map(b => `<div>${esc(b.product_id)}: ${esc((b.violations || []).join("; "))}</div>`).join("")}</div>` : ""}
-    ${flagged.length ? `<div class="warn">${flagged.map(w => `<div>${esc(w.product_id)}: ${esc((w.warnings || []).join("; "))}</div>`).join("")}</div>` : ""}
+    ${blocked.length ? `<div class="dt-bad">${
+      blocked.map(b => `<div><b>${esc(b.product_id)}</b>　${esc((b.violations || []).join("；"))}</div>`).join("")
+    }</div>` : ""}
+    ${flagged.length ? `<div class="dt-warn">${
+      flagged.map(w => `<div><b>${esc(w.product_id)}</b>　${esc((w.warnings || []).join("；"))}</div>`).join("")
+    }</div>` : ""}
   `);
 
   $("detail-view").innerHTML = html;
 }
 
-function section(title, inner) {
+// 置信度配色: 高绿 / 中黄 / 低红. 统一口径, 避免几处各写一套阈值.
+function confTone(v) {
+  if (v >= 0.8) return "ok";
+  if (v >= 0.6) return "warn";
+  return "bad";
+}
+
+// 一行进度条: 标签 + 条 + 百分比. 用于置信度这类 0-1 的比率
+// 一行进度条: 标签 + 条 + 百分比。用于置信度这类 0-1 的比率。
+function meterLine(label, ratio, tone) {
+  const pct = Math.max(0, Math.min(100, (Number(ratio) || 0) * 100));
+  return `
+    <div class="meter">
+      <span class="meter-k">${esc(label)}</span>
+      <span class="meter-bar"><i class="meter-fill ${tone}" style="width:${pct}%"></i></span>
+      <span class="meter-v">${pct.toFixed(0)}%</span>
+    </div>`;
+}
+
+// aside: 标题行右侧的附加内容 (徽标/说明). 不传则与原来一致。
+function section(title, inner, aside) {
   return `<div class="detail-block">
-    <div class="detail-title">${esc(title)}</div>
+    <div class="detail-title">${esc(title)}${aside || ""}</div>
     ${inner}
   </div>`;
 }

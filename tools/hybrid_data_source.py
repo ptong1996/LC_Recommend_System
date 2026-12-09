@@ -71,16 +71,22 @@ class HybridDataSource(BaseDataSource):
                  local: "LocalJSONDataSource",
                  online_client: Optional[OnlineDataClient] = None,
                  authoritative_fields: Optional[Set[str]] = None,
-                 user_behavior_source: Optional[BaseDataSource] = None):
+                 user_behavior_source: Optional[BaseDataSource] = None,
+                 cash_source: Optional[BaseDataSource] = None):
         """
         :param local:                  本地产品 JSON 知识库.
         :param online_client:          外部行情客户端; None = 纯本地模式 (默认).
         :param authoritative_fields:   不被外部行情覆盖的字段集合; None = 用产品库
                                        自己声明的 _meta.authoritative_fields.
         :param user_behavior_source:   用户档案与行为事件的独立数据源.
+        :param cash_source:            现金管理类产品 (MySQL cash_product 表).
+                                       与净值型产品**合并进同一个产品池**, 这样
+                                       召回 / 合规 / 组合都不必特判来源;
+                                       None = 当前部署没有现金类产品.
         """
         self.local = local
         self.online = online_client                     # None → 纯本地
+        self.cash_source = cash_source
         if authoritative_fields:
             self.authoritative: Set[str] = set(authoritative_fields)
         else:
@@ -234,11 +240,45 @@ class HybridDataSource(BaseDataSource):
         self._by_id = {}
         return self.refresh()
 
+    def _merge_cash_products(self) -> None:
+        """把现金管理类产品并入产品池.
+
+        **为什么合并而不是分开展示**
+        业务要求这类产品"符合意图、通过合规就可以推荐"，也就是它们要能走
+        召回 → 精排 → 合规 → 组合这条完整链路。合并进同一个池子后，
+        下游四个环节都不需要知道产品来自 JSON 还是 MySQL。
+
+        两类产品的字段是**超集关系**（现金类多出 yield_7d / fast_redeem_limit /
+        features 等），合并时各自保留自己的字段；净值型那边取不到的字段
+        （returns / drawdowns / win_rates）在现金类记录里是空字典而非 0 —— 
+        造零会被组合估算当成"零波动资产"，反而低估风险。
+
+        现金类只占几款，失败不影响主库：取不到就跳过，主流程照常。
+        """
+        if self.cash_source is None:
+            return
+        try:
+            cash = self.cash_source.get_products() or []
+        except Exception as e:                                    # noqa: BLE001
+            log.warning("现金类产品合并失败，本次仅使用净值型产品: %s", e)
+            return
+        for p in cash:
+            pid = p.get("product_id")
+            if not pid:
+                continue
+            # 同 ID 已存在时**不覆盖**净值型记录 —— 净值型数据更完整，
+            # 覆盖会把 returns / drawdowns 抹成空。
+            if pid in self._enriched_cache:
+                log.warning("现金类产品 ID 与净值型产品重复，已跳过: %s", pid)
+                continue
+            self._enriched_cache[pid] = {**dict(p), "_data_source": SOURCE_LOCAL}
+
     def _rebuild_local_only(self, local_products: List[Dict]) -> Dict:
         self._enriched_cache = {
             p["product_id"]: {**dict(p), "_data_source": SOURCE_LOCAL}
             for p in local_products
         }
+        self._merge_cash_products()
         self._by_id = dict(self._enriched_cache)
         return {
             "mode": SOURCE_LOCAL,
@@ -266,6 +306,7 @@ class HybridDataSource(BaseDataSource):
             else:
                 merged = {**dict(local), "_data_source": SOURCE_LOCAL}
             self._enriched_cache[local["product_id"]] = merged
+        self._merge_cash_products()
         self._by_id = dict(self._enriched_cache)
 
         return {

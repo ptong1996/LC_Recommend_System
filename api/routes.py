@@ -29,6 +29,7 @@ from version import VERSION_LINE, __version__
 from tools import excel_import
 from tools import market_index
 from tools import kg_view
+from tools.import_jobs import IMPORT_JOBS
 from tools.benchmark import describe_benchmark
 from tools.kg_builder import concepts_of
 from tools.product_performance import AVAILABLE_MONTHS, build_performance
@@ -115,6 +116,34 @@ def health():
     """健康检查 — 顺带回显版本, 便于确认线上跑的是哪一版 (版本源自 version.py)
     """
     return {"status": "ok", "version": __version__, "version_line": VERSION_LINE}
+
+
+@router.get("/products/cash")
+def list_cash_products(request: Request,
+                       manager: dict = Depends(get_current_manager)):
+    """现金管理类产品清单 —— 与净值型产品**分开取**.
+
+    这类产品存在独立的 ``cash_product`` 表里（不是 products.json 那张 777 只的库）：
+    它们没有净值时间序列，只有快赎额度、能否支付等功能规格，回答的是
+    "这笔钱怎么随时取用"，与"投什么、能赚多少"是两件事。
+
+    接口单独开一个，是为了让界面能独立展示这一块，也方便后续直接扩表。
+    """
+    state = request.app.state.lc
+    ds = state.data_source
+    items = []
+    try:
+        for p in ds.get_products() or []:
+            if p.get("is_cash_product"):
+                items.append(p)
+    except Exception as e:                                    # noqa: BLE001
+        log.warning("取现金类产品失败: %s", e)
+        items = []
+    return {
+        "products": items,
+        "count": len(items),
+        "note": "七日年化为产品披露口径，与净值型产品的多周期年化不同，不参与跨类排序",
+    }
 
 
 @router.get("/products/status")
@@ -358,6 +387,191 @@ async def products_import(request: Request,
     return out
 
 
+# ------------------------------------------------------------------ #
+# 异步导入: 提交即返回, 前端轮询进度
+#
+# 为什么要有这一套: 落库耗时随产品数线性增长 (每只产品一次嵌入调用,
+# 实测 777 只约 40s / 3000 只约 150s)。原先"一次请求等到底"的做法,
+# 前端超时值设多少都只是把线抬高一点, 数据量上去必然踩线; 而且踩线时
+# 后端仍在跑、前端已判失败, 用户再点一次就重复落库。
+#
+# 现在: 上传 → 解析 → 建任务 → 后台线程落库 → 立即返回 task_id。
+# 前端轮询 /products/import/progress/{id} 拿百分比, 不再受任何超时约束。
+# 原同步接口保留不动, 供脚本/测试与兼容旧前端使用。
+# ------------------------------------------------------------------ #
+@admin_router.post("/products/import/async")
+async def products_import_async(request: Request,
+                                file: UploadFile = File(...),
+                                sheet: Optional[str] = Query(None, description="工作表名, 缺省自动选"),
+                                missing_policy: str = Query(
+                                    "keep",
+                                    description="库内有、本次表里没出现的产品: keep=保持原状 / deactivate=下架"),
+                                data_date: Optional[str] = Query(None, description="覆盖数据日期"),
+                                manager: dict = Depends(require_admin)):
+    """**上传 Excel → 后台落库, 立即返回 task_id**（真落库, 非预检）
+
+    预检 (dry_run) 依然走同步接口: 它只解析表格不重建索引, 几秒就回,
+    没必要为它引入任务与轮询。
+    """
+    state = request.app.state.lc
+    catalog = _catalog_or_503(state)
+
+    if missing_policy not in MISSING_POLICIES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"missing_policy 只能是 {' / '.join(MISSING_POLICIES)} "
+                   f"(收到「{missing_policy}」)")
+
+    raw_name = os.path.basename(file.filename or "")
+    suffix = os.path.splitext(raw_name)[1].lower()
+    if not raw_name:
+        raise HTTPException(status_code=400, detail="没有收到文件")
+    if suffix not in ALLOWED_SUFFIXES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"只支持 .xlsx / .xlsm 格式 (收到「{raw_name}」)。"
+                   f"若是旧版 .xls, 请用 Excel 另存为 .xlsx 后再上传。")
+
+    buf = bytearray()
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        buf.extend(chunk)
+        if len(buf) > MAX_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"文件超过 {MAX_UPLOAD_BYTES // 1024 // 1024}MB 上限, 已拒绝")
+    if not buf:
+        raise HTTPException(status_code=400, detail="上传的文件是空的")
+
+    # 解析仍在请求内完成 —— 它只要几秒, 且格式错误要能当场告诉用户,
+    # 不该等到后台任务里才暴露。
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tf:
+            tf.write(buf)
+            tmp_path = tf.name
+        try:
+            parsed = await run_in_threadpool(
+                excel_import.parse_workbook, tmp_path, sheet=sheet)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError as e:                     # noqa: BLE001
+                log.warning("临时文件清理失败 %s: %s", tmp_path, e)
+
+    if not parsed.rows:
+        raise HTTPException(
+            status_code=400,
+            detail=f"工作表「{parsed.sheet}」里没读到带产品代码的数据行 — "
+                   f"请确认表头结构与模板一致 (数据应从第 5 行起)")
+
+    # 同一时刻只允许一个落库任务在跑 —— 与同步接口共用同一个闸门
+    gate = getattr(state, "products_gate", None) or _PRODUCTS_WRITE_GATE
+    if gate is not None and IMPORT_JOBS.running_count() > 0:
+        raise HTTPException(status_code=429,
+                            detail="已有一个导入任务正在执行, 请等它完成后再提交",
+                            headers={"Retry-After": "10"})
+
+    job = IMPORT_JOBS.create(filename=raw_name, dry_run=False,
+                             missing_policy=missing_policy)
+    rows = parsed.rows
+    sheet_name = parsed.sheet
+    manager_id = manager.get("manager_id")
+    client = client_ip(request)
+    # 后台线程里已经没有 request 对象了 (请求早就返回), 所以审计只能直接调
+    # audit.record; 用 _audit() 会因为 client_ip(request) 拿到 None 而丢记录.
+    manager_snapshot = dict(manager)
+
+    def _audit_bg(action: str, detail: Dict, ok: bool) -> None:
+        audit = getattr(state, "audit", None)
+        if audit is None:
+            return
+        try:
+            audit.record(manager_snapshot, action, target=raw_name,
+                         detail=detail, client_ip=client, ok=ok)
+        except Exception:                                # noqa: BLE001
+            log.exception("异步导入审计异常 (已忽略)")
+
+    def _worker() -> None:
+        """后台线程: 真正落库. 所有异常都要落到 job 上, 不能逃出线程."""
+        IMPORT_JOBS.mark_running(job.task_id, "正在写库")
+        acquired = gate.acquire(timeout=5.0) if gate is not None else True
+        if not acquired:
+            IMPORT_JOBS.mark_failed(job.task_id, "当前产品库操作较多, 请稍后重试")
+            return
+        try:
+            def _cb(done: int, total: int) -> None:
+                IMPORT_JOBS.update_progress(
+                    job.task_id, done=done, total=total,
+                    message=f"正在重建向量索引 {done}/{total}")
+
+            out = catalog.import_products(
+                rows, source=raw_name, source_kind="excel", dry_run=False,
+                source_file=raw_name, source_sheet=sheet_name,
+                missing_policy=missing_policy, data_date=data_date,
+                trigger="upload-async", progress_cb=_cb)
+
+            if not out.get("report"):
+                IMPORT_JOBS.mark_failed(
+                    job.task_id,
+                    out.get("detail") or "落库服务不可用, 本次未做任何写入")
+                return
+
+            out["file"] = raw_name
+            out["parse"] = parsed.to_dict()
+            IMPORT_JOBS.mark_done(job.task_id, out)
+            log.info("异步导入完成: %s (%s)", raw_name,
+                     (out.get("report") or {}).get("summary"))
+            _audit_bg("products.import",
+                      {"manager": manager_id, "client": client,
+                       "dry_run": False, "missing_policy": missing_policy,
+                       "sheet": sheet_name, "data_date": data_date,
+                       "async": True,
+                       "summary": (out.get("report") or {}).get("summary")},
+                      ok=True)
+        except Exception as e:                            # noqa: BLE001
+            log.exception("异步导入失败 (file=%s)", raw_name)
+            IMPORT_JOBS.mark_failed(job.task_id, f"导入失败: {type(e).__name__}: {e}")
+            _audit_bg("products.import.failed",
+                      {"manager": manager_id, "client": client,
+                       "async": True, "error": str(e)[:500]},
+                      ok=False)
+        finally:
+            if gate is not None:
+                gate.release()
+
+    threading.Thread(target=_worker, name=f"import-{job.task_id[:8]}",
+                     daemon=True).start()
+    return {"ok": True, "task_id": job.task_id, "job": job.to_dict(include_result=False)}
+
+
+@admin_router.get("/products/import/progress/{task_id}")
+def products_import_progress(task_id: str,
+                             manager: dict = Depends(require_admin)):
+    """查询异步导入任务的进度与结果.
+
+    ``finished=true`` 时 ``result`` 里带完整落库报告 (与同步接口返回同构);
+    ``state=failed`` 时看 ``error``。
+    """
+    job = IMPORT_JOBS.get(task_id)
+    if job is None:
+        raise HTTPException(status_code=404,
+                            detail="任务不存在或已过期 (完成 30 分钟后自动清理)")
+    return job.to_dict()
+
+
+@admin_router.get("/products/import/jobs")
+def products_import_jobs(manager: dict = Depends(require_admin)):
+    """最近 10 个导入任务概览 — 排查"我刚才那次导入到底成没成"用."""
+    return {"jobs": IMPORT_JOBS.list_recent(10),
+            "running": IMPORT_JOBS.running_count()}
+
+
 @admin_router.get("/products/sync/status")
 def products_sync_status(request: Request,
                          manager: dict = Depends(require_admin)):
@@ -365,7 +579,6 @@ def products_sync_status(request: Request,
     state = request.app.state.lc
     catalog = _catalog_or_503(state)
     return catalog.sync_status()
-
 
 @admin_router.get("/products/sync/health")
 def products_sync_health(request: Request,

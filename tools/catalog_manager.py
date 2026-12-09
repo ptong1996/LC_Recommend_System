@@ -224,10 +224,12 @@ class CatalogManager:
         return self._sync_service
 
     # 刷新链                                                              #
-    def reload(self, reason: str = "manual", force: bool = True) -> ReloadResult:
+    def reload(self, reason: str = "manual", force: bool = True,
+               progress_cb=None) -> ReloadResult:
         """执行一次完整刷新链 (幂等).
 
         :param force: False 时只在产品库真的变了才刷 (等价 ensure_fresh).
+        :param progress_cb: 可选 ``fn(done, total)``, 向量重建进度; 见 _reindex.
         """
         with self._lock:
             t0 = time.time()
@@ -273,7 +275,7 @@ class CatalogManager:
 
             # ---- 3. 重建向量索引 ---- #
             try:
-                res.vector_size = self._reindex(products)
+                res.vector_size = self._reindex(products, progress_cb=progress_cb)
             except Exception as e:                       # noqa: BLE001
                 res.errors.append(f"重建向量索引失败: {type(e).__name__}: {e}")
                 log.exception("重建向量索引失败")
@@ -329,7 +331,7 @@ class CatalogManager:
             if agent is not None and hasattr(agent, "knowledge_graph"):
                 setattr(agent, "knowledge_graph", kg)
 
-    def _reindex(self, products: List[Dict]) -> int:
+    def _reindex(self, products: List[Dict], progress_cb=None) -> int:
         """把新在售产品灌进向量库, 并摘掉已不在售的旧向量 —— 全程不留空窗.
 
         不能 ``store.clear()`` 再重灌: 刷新链虽然整体
@@ -347,7 +349,8 @@ class CatalogManager:
         """
         store = self.state.vector_store
         new_ids = {p["product_id"] for p in products}
-        n = index_products(store, self.state.llm_client, products, kg=self.state.kg)
+        n = index_products(store, self.state.llm_client, products,
+                           kg=self.state.kg, progress_cb=progress_cb)
         stale = set(self._indexed_ids) - new_ids
         for item_id in sorted(stale):
             try:
@@ -440,7 +443,8 @@ class CatalogManager:
                         source_sheet: Optional[str] = None,
                         missing_policy: str = "keep",
                         data_date: Optional[str] = None,
-                        trigger: str = "import") -> Dict:
+                        trigger: str = "import",
+                        progress_cb=None) -> Dict:
         """把**已经拿到的一批记录**落进产品库 (界面「📥 导入产品库」上传 Excel).
 
         与 ``sync()`` 是同一个落库内核 (``ProductSyncService.ingest``) ——
@@ -470,7 +474,11 @@ class CatalogManager:
         rd: Optional[Dict] = None
         # 只有产品数据真的变了才重建 KG/向量库 (与 sync 一致)
         if report.written and report.changed > 0:
-            rd = self.reload(reason=f"import:{trigger}").to_dict()
+            # 只在真的有回调时才把 progress_cb 传下去 —— 这样即便 reload
+            # 被替换成只认 reason 的桩 (测试/子类), 也不会因多一个 kwarg 而炸
+            rd = (self.reload(reason=f"import:{trigger}", progress_cb=progress_cb)
+                  if progress_cb is not None
+                  else self.reload(reason=f"import:{trigger}")).to_dict()
         return {
             "ok": not report.errors,
             "dry_run": dry_run,

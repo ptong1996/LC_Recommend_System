@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <meta name="referrer" content="same-origin" />
 <link rel="icon" type="image/png" href="/static/img/favicon.png?v=1" />
-<link rel="stylesheet" href="/static/style.css?v=47" />
+<link rel="stylesheet" href="/static/style.css?v=58" />
 <script src="/static/vendor/vis-network.min.js?v=45"></script>
 </head>
 <body>
@@ -164,7 +164,16 @@
           <div id="portfolio-weights" class="portfolio-weights"></div>
         </div>
         <div id="portfolio-holdings"></div>
+        <div id="portfolio-rationale"></div>
         <div id="portfolio-constraints"></div>
+      </div>
+
+      <!-- 现金管理类产品：与净值型产品是两类东西 —— 它们不比收益，
+           比的是"这笔钱怎么随时取用"。所以单独一张卡、单独一种展示方式。 -->
+      <div class="card" id="cash-card" hidden>
+        <h3>💰 现金管理工具</h3>
+        <div class="card-sub" id="cash-meta"></div>
+        <div id="cash-list"></div>
       </div>
     </section>
 
@@ -376,6 +385,6 @@
 
   <div class="toast" id="toast"></div>
 </div>
-<script src="/static/app.js?v=50"></script>
+<script src="/static/app.js?v=63"></script>
 </body>
 </html>
