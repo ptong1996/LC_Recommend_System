@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <meta name="referrer" content="same-origin" />
 <link rel="icon" type="image/png" href="/static/img/favicon.png?v=1" />
-<link rel="stylesheet" href="/static/style.css?v=58" />
+<link rel="stylesheet" href="/static/style.css?v=60" />
 <script src="/static/vendor/vis-network.min.js?v=45"></script>
 </head>
 <body>
@@ -15,7 +15,7 @@
   <!-- 登录层: 未登录时覆盖全屏. v0.9.0 起所有接口都要身份, 没它页面只能看到 401 -->
   <div class="login-overlay" id="login-overlay" hidden>
     <form class="login-card" id="login-form" autocomplete="on">
-      <div class="login-brand"><img class="logo-img" src="/static/img/logo-mark.png?v=1" alt="中邮理财" /> LC 智能理财推荐系统</div>
+      <div class="login-brand"><img class="logo-img" src="/static/img/logo-mark.png?v=2" alt="LC 智能理财推荐系统" /> LC 智能理财推荐系统</div>
       <div class="login-sub">理财经理工作台 · 请登录后使用</div>
 
       <label class="login-lbl" for="login-id">工号</label>
@@ -37,7 +37,7 @@
   <!-- 顶栏 -->
   <header class="topbar">
     <div class="brand">
-      <img class="logo-img" src="/static/img/logo-mark.png?v=1" alt="中邮理财" />
+      <img class="logo-img" src="/static/img/logo-mark.png?v=2" alt="LC 智能理财推荐系统" />
       <div>
         <div class="brand-title">LC 智能理财推荐系统 <span class="badge" id="mode-badge">…</span> <span class="badge b-ver" id="version-badge" title="后端进程自报的版本 —— 改了后端代码必须重启服务，否则这里会一直显示旧版本">v…</span></div>
         <div class="brand-sub">产品经理工作台 · 产品库检索 · 业绩归因 · 知识图谱 · 适当性校验</div>
@@ -146,6 +146,12 @@
              此时语义通道的排序依据已失效，但结果看起来与正常时一模一样 -->
         <div id="rec-semantic-note" hidden></div>
         <div id="rec-list" class="rec-list"></div>
+        <!-- 两个分数的口径说明：卡片上同时有「精排分」和「召回分」，
+             前者随名次递减、后者可能乱序，不解释会显得自相矛盾。 -->
+        <div class="rec-note" id="rec-sort-note">
+          <b>精排分</b>由智能体综合客户意图、风险档与产品功能给出，决定推荐名次（同一批推荐中随名次递减）；
+          <b>召回分</b>只反映该产品被几路召回、各通道匹配度多高，与名次无关，故可能低于排在后面的产品。
+        </div>
       </div>
 
       <!-- 行为信号面板 -->
@@ -385,6 +391,6 @@
 
   <div class="toast" id="toast"></div>
 </div>
-<script src="/static/app.js?v=63"></script>
+<script src="/static/app.js?v=65"></script>
 </body>
 </html>

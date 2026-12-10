@@ -2464,12 +2464,22 @@ function renderRecommend(j) {
     const ddPct = dd1y != null ? "-" + pct(dd1y) : "—";
     const retCls = ret1y == null ? "" : (ret1y >= 0 ? "up" : "down");
 
+    // 精排分 —— AI 判断的契合度，0~1。它与下面的「召回分」是两回事：
+    //   精排分决定名次（所以必定随名次递减）
+    //   召回分只反映多路召回的相关性（与名次无关，可能乱序）
+    // 补位产品没走精排 → 后端给 null，这里显示"—"，不编数字。
+    const rs = rec.rank_score;
+    const rankScoreHtml = (rs == null)
+      ? `<span class="rec-rank-score is-na" title="该产品由召回分补位进入，未参与智能精排，无精排分">精排分 —</span>`
+      : `<span class="rec-rank-score" title="智能精排给出的契合度（0~1），决定推荐名次。同一次推荐中随名次递减。">精排分 ${esc(Number(rs).toFixed(3))}</span>`;
+
     card.innerHTML = `
       <div class="rec-card-head">
         <span class="rec-rank">#${i + 1}</span>
         <span class="rec-name">${esc(rec.name || rec.product_id)}</span>
         <span class="rec-id">${esc(rec.product_id)}</span>
         ${isBoosted ? '<span class="boosted-badge">★ 个性化</span>' : ""}
+        ${rankScoreHtml}
         <span class="rec-risk" data-rl="${esc(rec.risk_level || "")}">${esc(rec.risk_level || "")}</span>
       </div>
       <div class="rec-meta-row">
@@ -2483,7 +2493,9 @@ function renderRecommend(j) {
       </div>
       <div class="rec-score">
         <span>召回通道 ${channels.length || 0}</span>
-        <span>综合分 <b>${esc((rec.score || 0).toFixed(3))}</b></span>
+        <!-- 召回分（≠ 精排分）：只反映多路召回的相关性，与推荐名次无关。
+             真正的排序依据是卡片头部那个「精排分」。 -->
+        <span title="多路召回的相关性加权分，反映该产品被几路召回、各通道匹配度多高。它不决定推荐名次，因此可能与名次不一致。">召回分 <b>${esc((rec.score || 0).toFixed(3))}</b></span>
       </div>
       ${reco ? `<div class="rec-reason${srcInfo ? " rec-reason-degraded" : ""}">${srcBadge}${esc(reco.summary || "")}</div>` : ""}
     `;

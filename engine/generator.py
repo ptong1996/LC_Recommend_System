@@ -14,8 +14,20 @@ from tools.local_data_source import describe_return
 
 log = logging.getLogger("lc_recommend_system.engine.generator")
 
-# 话术并发生成的并发度
-MAX_CONCURRENT_REASONS = 4
+# 话术并发生成的并发度下限。
+#
+# 这里曾经写死 4。而推荐条数 top_k 默认就是 5 —— 5 条话术配 4 个 worker,
+# ThreadPoolExecutor 会排成两轮, 整段耗时接近翻倍 (实测话术 ~6.5s, 与并发的
+# 精排 5~6s 相当, 成了整条链路最大的单点)。
+#
+# 改成"够用就一轮跑完"之后, 并发度只是**下限**: 实际取 max(下限, 待生成条数)。
+# 为什么用 max 而不是固定值:
+#   * 固定 4 → top_k=5 就要两轮 (本 bug 的成因)
+#   * 固定 8 → top_k 若调大到 10 又要两轮, 同样的坑换个数字再踩一次
+#   * 直接取 len(items) → 只剩 1 条时也开 1 个线程, 语义正确, 开销可忽略
+# 话术单条成本低 (100 字以内), 不做结果缓存, 并发数随条数走不会撑爆上游
+# 限流; 真正需要收敛并发时改这个下限即可。
+MAX_CONCURRENT_REASONS = 5
 
 
 # 推荐理由的**来源标记** —— 挂在每条 recommendation 的 source 字段上
@@ -108,7 +120,7 @@ class RecommendationGenerator:
         if len(items) == 1:
             return [self._safe_generate(items[0], user_context, market_context)]
 
-        workers = min(MAX_CONCURRENT_REASONS, len(items))
+        workers = max(MAX_CONCURRENT_REASONS, len(items))
         with ThreadPoolExecutor(max_workers=workers,
                                 thread_name_prefix="reason") as pool:
             # executor.map 保序, 不要换成 as_completed (那会打乱与入参的对应关系)

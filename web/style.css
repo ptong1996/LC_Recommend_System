@@ -583,6 +583,27 @@ button { font-family: inherit; }
   font-size: 10px; font-weight: 600;
   flex-shrink: 0;
 }
+/* 精排分：与风险标签并排，用主色描边区分开 —— 它是"名次的依据"，
+   与卡片底部那个灰蓝的「召回分」在视觉上不能混淆。 */
+.rec-rank-score {
+  margin-left: auto;
+  padding: 1px 7px; border-radius: 6px;
+  font-size: 10.5px; font-weight: 600;
+  color: var(--brand-deep);
+  background: var(--brand-light);
+  border: 1px solid #c7d2fe;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+  cursor: help;
+}
+/* 补位产品没有精排分 —— 用虚线和灰字表示"此值不存在"，
+   而不是给一个看起来像分数的数字。 */
+.rec-rank-score.is-na {
+  color: var(--text-muted);
+  background: transparent;
+  border: 1px dashed var(--border);
+  font-weight: 500;
+}
 .rec-risk[data-rl="R1"] { background: var(--good-light); color: var(--good); }
 .rec-risk[data-rl="R2"] { background: #cffafe; color: #155e75; }
 .rec-risk[data-rl="R3"] { background: var(--warn-light); color: var(--warn); }
@@ -632,6 +653,14 @@ button { font-family: inherit; }
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
+/* 排序口径脚注 —— 解释"序号"与"召回匹配分"为何会不一致。
+   压在卡片列表末尾、字号最小，是提示而非主体信息。 */
+.rec-note {
+  margin-top: 10px; padding-top: 8px;
+  border-top: 1px dashed var(--border);
+  font-size: 10.5px; line-height: 1.7; color: var(--text-muted);
+}
+.rec-note b { color: var(--text-secondary); font-weight: 600; }
 .rec-reason {
   margin-top: 8px;
   padding: 6px 10px;

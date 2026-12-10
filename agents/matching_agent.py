@@ -11,7 +11,7 @@ State Contract:
 """
 import json
 import logging
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from .base_agent import BaseAgent, AgentContext, AgentOutput, AgentStatus
 from tools.vector_store import BaseVectorStore, SearchResult
@@ -99,10 +99,13 @@ class MatchingAgent(BaseAgent):
         )
 
         # === 2. LLM 精排 (语义感知) ===
-        ranked_ids = self._llm_rerank(merged, intent, risk_assessment, user_profile)
+        # 同时拿回精排分：它和召回分是两套口径，卡片上要分别展示，
+        # 只传 ranked_ids 会把精排分丢掉（原实现就是这么丢的）。
+        ranked_ids, llm_scores = self._llm_rerank(
+            merged, intent, risk_assessment, user_profile)
 
         # === 3. 用产品全量数据补全卡片信息 ===
-        enriched = self._enrich(ranked_ids, merged)
+        enriched = self._enrich(ranked_ids, merged, llm_scores)
 
         # === 4. 截断 —— 按流动性档配额, 而不是纯按排名切前 N 个 ===
         #
@@ -315,8 +318,13 @@ class MatchingAgent(BaseAgent):
                     candidates: List[Dict],
                     intent: Dict,
                     risk: Dict,
-                    profile: Dict) -> List[str]:
-        """LLM 精排 — 返回按推荐顺序排列的 product_id 列表.
+                    profile: Dict) -> Tuple[List[str], Dict[str, float]]:
+        """LLM 精排 — 返回 (按推荐顺序排列的 product_id 列表, {id: 精排分}).
+
+        精排分是 0~1 的契合度，且**保证随顺序递减**（见 _parse_ranked 的保序重排）。
+        同时返回顺序与分数，是因为界面要同时展示两样东西：
+        名次来自顺序、精排分来自分数 —— 只返回顺序会丢掉分数，
+        只返回分数又无法处理模型漏排的情况。
 
         候选行里**带上产品真实属性**(分类/风险档/开放方式/最短持有天数/近1年收益与实际
         回撤/名称), 这样即便是 mock LLM 也能按属性与意图的贴合度排序, 而不是靠硬编码 ID.
@@ -383,21 +391,30 @@ class MatchingAgent(BaseAgent):
 - 净值型产品看收益与回撤是否匹配客户的期限与风险偏好。
 - 两类产品可以同时出现在结果里，不要因为某一类"没有收益数据"就一律排除。
 
-只输出重排后的产品代码, 按推荐程度从高到低。仅输出 JSON: {"ranked_ids": ["<产品代码>", ...]}"""),
+只输出重排结果并附带契合度分数, 按推荐程度从高到低。仅输出 JSON:
+{"ranked": [{"id": "<产品代码>", "score": 0.00}, ...]}
+
+打分要求:
+- 每位候选给 0~1 的契合度分数, 越高越贴合该客户本次需求。
+- **分数必须与排序一致**: 排在前面的分数不得低于排在后面的 (硬约束)。
+- 分数要拉开差距, 不要所有候选都给 0.8 这类雷同值。"""),
             LLMMessage(role="user", content=(
                 f"用户需求: {json.dumps(intent, ensure_ascii=False)}\n"
                 f"风险等级: {risk.get('final_risk_level', 'PR1')}\n"
-                f"候选产品:\n{candidate_info}\n\n请排序。只输出 JSON。"
+                f"候选产品:\n{candidate_info}\n\n请排序并打分。只输出 JSON。"
             )),
         ]
 
         try:
-            response = self.llm_client.chat(messages, temperature=0.1, response_format="json")
+            # 精排走快通道: 排序+打分是结构化任务, fast 模型(GLM Flash / qwen-flash)
+            # 足够, 且比 chat 模型快 2~3 倍 (实测 10.5s -> 4.2s)
+            response = self.llm_client.chat_fast(messages, temperature=0.1, response_format="json")
             rank_result = json.loads(response)
-            ranked = rank_result.get("ranked_ids") or [c["item_id"] for c in candidates]
+            ranked, llm_scores = self._parse_ranked(rank_result, candidates)
         except (json.JSONDecodeError, Exception) as e:
             log.warning("LLM 精排失败, 回退到加权排序: %s", e)
             ranked = [c["item_id"] for c in candidates]
+            llm_scores = {}
 
         # 过滤掉不存在于候选池的 ID + 保证所有候选都至少出现一次
         allowed = {c["item_id"] for c in candidates}
@@ -411,7 +428,58 @@ class MatchingAgent(BaseAgent):
             if c["item_id"] not in seen:
                 seen.add(c["item_id"])
                 out.append(c["item_id"])
-        return out
+        # 分数只保留最终留在结果里的那些（候选被过滤掉的分数没有意义）
+        return out, {pid: llm_scores[pid] for pid in out if pid in llm_scores}
+
+    @staticmethod
+    def _parse_ranked(rank_result: Dict, candidates: List[Dict]) -> Tuple[List[str], Dict[str, float]]:
+        """解析精排返回 → (有序 ID 列表, {id: 精排分}).
+
+        要兼容三种返回形态（模型不一定听话）：
+          1. 新格式 {"ranked": [{"id": "X", "score": 0.9}, ...]}   ← 期望
+          2. 只给了顺序 {"ranked_ids": ["X", "Y"]}                 ← 旧格式/模型省略分数
+          3. 只给了一串 ID 的数组                                   ← 极端退化
+
+        分数做了**单调性校正**：即便模型把分数写得和顺序矛盾（第 2 名分更高），
+        也按顺序压成递减。理由是这个分数会被用户拿来与"第几名"对照，
+        两者矛盾时用户只会认为系统出错 —— 保排序、修分数，比两者都保留更稳妥。
+        """
+        items = rank_result.get("ranked")
+        ordered: List[str] = []
+        scores: Dict[str, float] = {}
+
+        if isinstance(items, list) and items:
+            for it in items:
+                if isinstance(it, dict):
+                    pid = str(it.get("id") or it.get("product_id") or "").strip()
+                    sc = it.get("score")
+                else:
+                    pid, sc = str(it).strip(), None
+                if not pid:
+                    continue
+                ordered.append(pid)
+                if isinstance(sc, (int, float)):
+                    # 夹到 0~1，防止模型给出 1.5 / -0.2 这类越界值
+                    scores[pid] = max(0.0, min(1.0, float(sc)))
+        else:
+            raw = rank_result.get("ranked_ids") or []
+            ordered = [str(x).strip() for x in raw if str(x).strip()]
+
+        # 分数单调性校正：按最终顺序，后面的分数不得高于前面。
+        #
+        # 不用"前一名的分数"去压后一名（会把 0.4/0.9/0.6 全压成 0.4，
+        # 丢掉全部区分度）。改为**保序重排**：取已给出的分数集合，排序后
+        # 按顺序从高到低重新分配 —— 既满足"前面不低于后面"，
+        # 又完整保留分数之间的相对差距。
+        given = [scores[pid] for pid in ordered if pid in scores]
+        if given:
+            given_sorted = sorted(given, reverse=True)
+            i = 0
+            for pid in ordered:
+                if pid in scores:
+                    scores[pid] = given_sorted[i]
+                    i += 1
+        return ordered, scores
 
     # 工具                                                                #
     # 推荐卡片需要的产品字段 — 一次摊平, 前端不用再回查产品库
@@ -426,10 +494,18 @@ class MatchingAgent(BaseAgent):
         "win_rate_1y", "inception_date", "tags",
         # 收益的展示口径
         "display_period",
+        # 现金管理类专有字段 —— 不进白名单前端就永远看不到, 卡片上只剩下
+        # "近7日年化 1.07%" 这类信息, 而快赎额度、能否支付、有无夜市才是
+        # 这类产品的核心卖点 (实测漏掉后 CASH_KSJ 的 50 万快赎额度在前端消失)
+        "is_cash_product", "yield_7d_low", "yield_7d_high",
+        "fast_redeem_limit", "supports_payment", "night_market",
+        "auto_payment", "scheduled_redeem", "target_audience", "features",
+        "description",
     )
 
     def _card(self, detail: Dict, rank: int,
-              score: float, channels: List[str]) -> Dict:
+              score: float, channels: List[str],
+              rank_score: Optional[float] = None) -> Dict:
         card = {"product_id": detail.get("product_id")}
         for k in self._CARD_FIELDS:
             if k in detail:
@@ -449,6 +525,9 @@ class MatchingAgent(BaseAgent):
         card["issuer"] = detail.get("issuer")
         card["rank"] = rank
         card["score"] = score
+        # 精排分：AI 判断的契合度（0~1）。补位产品未经精排 → None，
+        # 前端显示"—"，不要拿召回分冒充分数。
+        card["rank_score"] = round(float(rank_score), 4) if isinstance(rank_score, (int, float)) else None
         card["channels"] = channels
         # 话术由 orchestrator 在 pipeline 之后调 generator 回填
         card["recommendation"] = {}
@@ -564,12 +643,20 @@ class MatchingAgent(BaseAgent):
         picked.sort(key=lambda x: order.get(x.get("product_id"), 999))
         return picked[:budget]
 
-    def _enrich(self, ranked_ids: List[str], merged: List[Dict]) -> List[Dict]:
+    def _enrich(self, ranked_ids: List[str], merged: List[Dict],
+                llm_scores: Optional[Dict[str, float]] = None) -> List[Dict]:
         """根据 ranked_ids 从 data_source 拉取产品全量信息.
 
         如果 ranked_ids 不够 top_k, 从 merged 中按综合分降序 fill.
         防止 mock 排序返回过短列表时 Top-K 缺失.
+
+        ``llm_scores`` 是**精排阶段**给出的契合度分（0~1）。它与
+        ``cand["score"]``（召回融合分）是两回事，卡片上分别给出：
+          * ``score``      —— 召回匹配分，反映"被几路召回、各通道多相关"
+          * ``rank_score`` —— 精排分，反映"AI 认为多贴合客户本次需求"
+        补位进来的产品没有精排分，故为 None（前端据此显示"—"而不是编一个）。
         """
+        llm_scores = llm_scores or {}
         products_by_id = {p["product_id"]: p for p in self.data_source.get_products()}
         score_lookup = {c["item_id"]: c for c in merged}
 
@@ -585,7 +672,8 @@ class MatchingAgent(BaseAgent):
             cand = score_lookup.get(pid, {})
             enriched.append(self._card(detail, len(enriched) + 1,
                                        cand.get("score", 0),
-                                       cand.get("channels", [])))
+                                       cand.get("channels", []),
+                                       llm_scores.get(pid)))
             if len(enriched) >= self.top_k:
                 break
 
@@ -601,9 +689,11 @@ class MatchingAgent(BaseAgent):
                 if not detail:
                     continue
                 seen.add(c["item_id"])
+                # 补位产品未经精排，rank_score 传 None
                 enriched.append(self._card(detail, len(enriched) + 1,
                                            c.get("score", 0),
-                                           c.get("channels", [])))
+                                           c.get("channels", []),
+                                           llm_scores.get(c["item_id"])))
         return enriched
 
     @staticmethod
