@@ -58,6 +58,38 @@ DEFAULT_AUTHORITATIVE = {
 # 数据来源标记 (前端/接口展示用)
 SOURCE_LOCAL = "local"
 
+#: 净值型产品才有的字段 —— 用来判断池里那条同 ID 记录到底是哪一类。
+#:
+#: 现金管理类没有净值序列（它们的收益用 yield_7d_* 表达），所以
+#: ``returns`` 里只要有真实数据，这条就一定是净值型。
+#: 反过来，记录被清空了 returns（例如被某个中间环节重建过）则不作为证据，
+#: 否则就会把"上一轮合并留下的现金类"误判成净值型而跳过。
+_NET_VALUE_EVIDENCE_FIELDS = ("returns", "drawdowns", "latest_nav", "fund_code")
+
+
+def _is_net_value_record(record: Dict, pid: str, cash_ids: set) -> bool:
+    """池里这条同 ID 记录是不是**净值型**产品。
+
+    判定顺序:
+      1. 明确标了 ``is_cash_product=True`` → 不是净值型
+      2. 带净值型专有字段且有内容        → 是净值型（真冲突）
+      3. ``product_id`` 在现金源里       → 不是净值型（是同一批数据重复合并）
+      4. 其余情况（来路不明）           → 按净值型处理, 保守跳过
+
+    第 4 条为什么保守: 拿现金类覆盖一条来路不明的记录, 可能把净值型产品的
+    returns / drawdowns 抹成空 —— 那会让组合估算把它当"零波动资产"，
+    低估风险。宁可少一款现金产品（有 warning 可查），也不能造出假数据。
+    """
+    if record.get("is_cash_product"):
+        return False
+    for f in _NET_VALUE_EVIDENCE_FIELDS:
+        v = record.get(f)
+        if v:                       # 非空 dict / 非空 str / 非零值
+            return True
+    if pid in cash_ids:
+        return False
+    return True
+
 
 class HybridDataSource(BaseDataSource):
     """本地产品库 + 可选外部行情的合并实现.
@@ -224,8 +256,13 @@ class HybridDataSource(BaseDataSource):
             summary = self._rebuild_with_external(local_products)
 
         self._enriched_at = time.time()
-        log.info("产品库刷新: %d 个产品 (数据源=%s, catalog=%s)",
-                 summary["products"], summary["backend"].get("active", "?"),
+        # 报**合并后**的总数。原先只报 summary["products"]（净值型条数），
+        # 现金类虽然并进去了却不计入 —— 日志于是长期显示 777，而实际池子里是 781，
+        # 排查"现金产品怎么不见了"时这个数字会把人往错的方向带。
+        log.info("产品库刷新: 共 %d 款 (净值型 %d + 现金类 %d) (数据源=%s, catalog=%s)",
+                 len(self._enriched_cache), summary["products"],
+                 len(self._enriched_cache) - summary["products"],
+                 summary["backend"].get("active", "?"),
                  self.catalog_version)
         return summary
 
@@ -254,6 +291,18 @@ class HybridDataSource(BaseDataSource):
         造零会被组合估算当成"零波动资产"，反而低估风险。
 
         现金类只占几款，失败不影响主库：取不到就跳过，主流程照常。
+
+        **重复判断按来源, 不按 ID 是否已占用**（2026-12-10 修）:
+          原实现是「``pid in self._enriched_cache`` 就跳过」。这个判据把两件不同的
+          事混成了一件 —— "净值型那边已经有这个 ID"（真冲突, 该跳过）与
+          "池子里残留着上一轮的现金类记录"（不是冲突, 应该覆盖）。
+          于是只要池子没被完全重建, 4 款现金类会被全部误判成冲突而跳过,
+          产品池静默回到 777, 界面上这 4 款产品直接消失, 且只留一条 warning。
+
+          现在判据是 ``_data_source``:
+            · 池里同 ID 是**净值型** → 跳过（净值型字段更完整, 覆盖会抹掉
+              returns / drawdowns）并 warn —— 这才是真冲突
+            · 池里同 ID 是**现金类** → 直接覆盖（同一份数据重合并, 幂等）
         """
         if self.cash_source is None:
             return
@@ -262,16 +311,37 @@ class HybridDataSource(BaseDataSource):
         except Exception as e:                                    # noqa: BLE001
             log.warning("现金类产品合并失败，本次仅使用净值型产品: %s", e)
             return
+
+        merged_count = 0
+        skipped = []
+        # 现金源的 ID 集合 —— 判据的主要依据。
+        #
+        # 为什么不只看记录上的 is_cash_product: 池子里的同 ID 记录可能是**上一轮
+        # 合并留下的**, 也可能被某个中间环节重新构造过而掉了这个字段。此时
+        # 只看字段就会把它当成净值型, 于是"自己和自己冲突"、整批跳过。
+        # 直接把现金源的 ID 全集合拿出来, 判据就不依赖记录上有没有标记。
+        cash_ids = {p.get("product_id") for p in cash if p.get("product_id")}
+
         for p in cash:
             pid = p.get("product_id")
             if not pid:
                 continue
-            # 同 ID 已存在时**不覆盖**净值型记录 —— 净值型数据更完整，
-            # 覆盖会把 returns / drawdowns 抹成空。
-            if pid in self._enriched_cache:
-                log.warning("现金类产品 ID 与净值型产品重复，已跳过: %s", pid)
+            existing = self._enriched_cache.get(pid)
+            if existing is not None and _is_net_value_record(existing, pid, cash_ids):
+                # 真冲突: 池里这条是净值型, 不能拿现金类覆盖它
+                skipped.append(pid)
                 continue
-            self._enriched_cache[pid] = {**dict(p), "_data_source": SOURCE_LOCAL}
+            # 对外仍标 local（与净值型同一来源, 不改既有语义）,
+            # 另用 is_cash_product 区分这两类, 并在每次合并时补齐。
+            self._enriched_cache[pid] = {
+                **dict(p), "_data_source": SOURCE_LOCAL, "is_cash_product": True,
+            }
+            merged_count += 1
+
+        if skipped:
+            log.warning("现金类产品与净值型产品 ID 冲突，已保留净值型: %s", skipped)
+        log.info("现金类产品合并: 并入 %d 款, 冲突跳过 %d 款 (产品池共 %d 款)",
+                 merged_count, len(skipped), len(self._enriched_cache))
 
     def _rebuild_local_only(self, local_products: List[Dict]) -> Dict:
         self._enriched_cache = {

@@ -176,11 +176,13 @@ def create_app() -> FastAPI:
     from api.routes import (admin_router, public_router, router,
                             rule_admin_router)
     from api.routes_auth import router as auth_router
+    from api.routes_chat import router as chat_router
     # /api/health 探针 + /api/auth/login
     app.include_router(public_router, prefix="/api")
     app.include_router(auth_router, prefix="/api")
     # 受保护: 其余全部业务接口
     app.include_router(router, prefix="/api")
+    app.include_router(chat_router, prefix="/api")
     app.include_router(admin_router, prefix="/api")
     # 规则库编辑: 需 can_manage_rules (与产品库管理权分开, 见 api/deps.py)
     app.include_router(rule_admin_router, prefix="/api")

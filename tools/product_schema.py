@@ -26,7 +26,7 @@ import re
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
-from models.taxonomy import PRODUCT_TYPE_CN
+from models.taxonomy import OPEN_TYPE_TO_PRODUCT_TYPE, PRODUCT_TYPE_CN
 
 # 常量                                                                          #
 ISSUER = "中邮理财"
@@ -397,18 +397,44 @@ def liquidity_of(open_type: str, min_hold_days: Optional[int]) -> str:
 
 def classify_product(eq_cm: Optional[float], open_type: str,
                      risk_number: int) -> Tuple[str, str]:
-    """监管口径分类: 现金管理类 / 固定收益类 / 混合类 / 权益类.
+    """产品分类 —— **按开放方式归属** (2026-12-10 口径变更)。
 
-    依据: 权益类与商品类资产合计占比的 80% 界线 (理财业务监管口径).
+    为什么改掉原来的"资产占比推断":
+        旧规则是「每日开放 + PR1 + 权益占比≈0 → 现金管理类」。它把"看起来像"
+        当成了"就是"—— 一个每日开放的纯债产品同样满足三条, 于是被算成现金管理类。
+        实测: 772 款产品里 72 款被这样误判, 而业务上真正的现金管理类产品
+        **只有 cash_product 表里那 4 只**。
+
+    现行规则（按 open_type）:
+        · 空白                  → **非现金类**
+        · 灵活申赎              → **非现金类**
+        · 每日开放 / 最短持有期  → 定期开放类
+        · 投资周期              → 周期类
+        · 定期开放 / 其他       → 定期开放类
+
+    **本函数永远不会返回 cash_management**: 现金管理类只能来自
+    ``tools/cash_product_source.py`` 读的那张现金产品表, 产品库里的产品
+    没有一只是。这是业务给的硬边界, 不是推断结果。
+
+    ``risk_number`` / ``eq_cm`` 参数保留不用（签名兼容, 调用方还在传）。
     """
-    v = eq_cm if eq_cm is not None else 0.0
-    if open_type == "每日开放" and risk_number <= 2 and v <= 0.001:
-        return "cash_management", "现金管理类"
-    if v <= 0.20:
-        return "fixed_income", "固定收益类"
-    if v <= 0.80:
-        return "mixed", "混合类"
-    return "equity", "权益类"
+    ot = (open_type or "").strip()
+
+    # 1. 空白 → 非现金类（业务口径：开放类别字段为空就归非现金类，不细分资产占比）
+    if not ot:
+        return "non_cash", PRODUCT_TYPE_CN["non_cash"]
+
+    # 2. 由开放方式直接决定的类别
+    mapped = OPEN_TYPE_TO_PRODUCT_TYPE.get(ot)
+    if mapped:
+        return mapped, PRODUCT_TYPE_CN[mapped]
+
+    # 3. 兜底: 未来新增、这里没认出来的开放方式 → 非现金类
+    #
+    #    为什么不退回"按资产占比判固收/混合/权益": 那是被废弃的旧口径。
+    #    现在类别的主维度就是开放方式, 认不出来的开放方式说明数据有问题,
+    #    归到"非现金类"是安全且可解释的（至少不会误标成现金管理类）。
+    return "non_cash", PRODUCT_TYPE_CN["non_cash"]
 
 
 def split_name(name: str) -> Tuple[Optional[str], List[str]]:

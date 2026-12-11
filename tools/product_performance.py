@@ -24,6 +24,7 @@ import random
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 
+from models.taxonomy import is_cash_product
 from tools.market_index import (
     BENCHMARK_BOND,
     BENCHMARK_EQUITY,
@@ -74,10 +75,17 @@ def _curve_meta(**extra) -> Dict:
 #       混合 / 权益      →  沪深300       (000300)
 #   要改回银行股对标, 把下面两行的 BENCHMARK_BOND 换成 BENCHMARK_BANK 即可.
 _BENCHMARK_BY_TYPE = {
-    "cash_management": BENCHMARK_BOND,
-    "fixed_income":    BENCHMARK_BOND,
-    "mixed":           BENCHMARK_EQUITY,
-    "equity":          BENCHMARK_EQUITY,
+    "cash_management":   BENCHMARK_BOND,
+    # 2026-12-10 新增的两个按开放方式归属的类别 —— 业绩基准仍按固收口径对标:
+    # 这两类里绝大多数是固收产品(每日开放/最短持有期/投资周期), 用国债指数
+    # 比用沪深300合理得多。若日后出现定期开放类中的权益产品, 再按
+    # asset_allocation 细分即可。
+    "non_cash":          BENCHMARK_BOND,
+    "regular_open_type": BENCHMARK_BOND,
+    "period_type":       BENCHMARK_BOND,
+    "fixed_income":      BENCHMARK_BOND,
+    "mixed":             BENCHMARK_EQUITY,
+    "equity":            BENCHMARK_EQUITY,
 }
 
 # 观察窗口 → 用哪个周期的回撤作为目标
@@ -393,7 +401,7 @@ def build_performance(product: Dict, months: int = DEFAULT_MONTHS) -> Dict:
         "summary": {
             "annualized_return_1y": (product.get("returns") or {}).get("m12"),
             "annualized_return_7d": (product.get("returns") or {}).get("m1")
-                                    if product.get("product_type") == "cash_management"
+                                    if is_cash_product(product)
                                     else None,
             "max_drawdown_1y":      (product.get("drawdowns") or {}).get("m12"),
             "win_rate_1y":          (product.get("win_rates") or {}).get("m12"),

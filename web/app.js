@@ -118,12 +118,16 @@ function labelNote(text) {
     return m;
   });
 }
-// 产品分类 (监管口径: 按权益类与商品类资产占比划分)
+// 产品分类 —— 2026-12-10 口径变更为「按开放方式归属」
+// 现金管理类只有 cash_product 表里那 4 只，产品库里的产品不在此列
 const PRODUCT_TYPE_LABEL = {
-  cash_management: "现金管理类",
-  fixed_income:    "固定收益类",
-  mixed:           "混合类",
-  equity:          "权益类",
+  cash_management:   "现金管理类",
+  non_cash:          "非现金类",
+  regular_open_type: "定期开放类",
+  period_type:       "周期类",
+  fixed_income:      "固定收益类",
+  mixed:             "混合类",
+  equity:            "权益类",
 };
 const RISK_PREF_LABEL = {
   conservative: "保守型",
@@ -520,6 +524,7 @@ document.addEventListener("DOMContentLoaded", bootstrap);
 async function bootstrap() {
   setupHandlers();
   bindLoginHandlers();
+  initChat();                     // 气泡先挂上 —— 未登录时也不该白屏
   const ok = await restoreSession();
   if (!ok) { showLogin(""); return; }
   hideLogin();
@@ -1563,6 +1568,7 @@ async function selectCustomer(uid, keepResults = false) {
   // 先把上一个客户的推荐/组合/轨迹清掉, 再用缓存渲染客户卡 (不留空白期)
   clearDerivedViews();
   renderCustomerCard(state.currentCustomer);
+  syncChatContextUI();             // 对话面板的"结合当前客户"要跟着换名字
 
   // 拉取完整档案 (列表接口字段可能被裁剪) + 行为
   try {
@@ -1571,6 +1577,7 @@ async function selectCustomer(uid, keepResults = false) {
     if (r.ok) {
       state.currentCustomer = await r.json();
       renderCustomerCard(state.currentCustomer);
+      syncChatContextUI();
     } else {
       // 不再静默吞掉 —— 403/404/500 时必须说出来, 否则屏幕上留着缓存里的旧档案,
       // 经理会以为"这就是最新资料"。
@@ -4257,4 +4264,434 @@ function toast(msg) {
   t.textContent = msg;
   t.classList.add("show");
   setTimeout(() => t.classList.remove("show"), 2200);
+}
+
+// ================================================================== //
+// 理财助手 — 右下角气泡 + 流式对话
+//
+// 与推荐链路的区别: 这里**不走 pipeline**, 直接调 /api/chat 拿 SSE 流。
+// 对话历史只存在内存里 (state.chatMsgs): 刷新页面即清空 —— 这是刻意的,
+// 落库需要按经理隔离 + 审计留存, 是另一件事, 不在这次范围内。
+// ================================================================== //
+
+const chatState = {
+  open: false,
+  msgs: [],            // [{role:'user'|'assistant', content:'...'}]
+  streaming: false,
+  useContext: true,    // 是否带上当前客户资料
+  abort: null,         // 当前请求的 AbortController
+  stickToBottom: true, // 用户是否停在对话区底部（决定流式时是否跟随滚动）
+};
+
+//: 空状态下的推荐问题 —— 点一下就直接发出去
+const CHAT_SUGGESTIONS = [
+  "现金管理类和货币基金有什么区别？",
+  "PR1 到 PR5 的风险等级怎么划分？",
+  "组合配置里三个桶是什么意思？",
+  "客户 5 年内要买房，适合什么期限的产品？",
+];
+
+function chatEls() {
+  return {
+    root: $("chat-root"),
+    fab: $("chat-fab"),
+    dot: $("chat-fab-dot"),
+    panel: $("chat-panel"),
+    body: $("chat-body"),
+    input: $("chat-input"),
+    send: $("chat-send"),
+    ctxWrap: $("chat-ctx-wrap"),
+    ctxToggle: $("chat-ctx-toggle"),
+    ctxName: $("chat-ctx-name"),
+    sub: $("chat-sub"),
+  };
+}
+
+function initChat() {
+  const e = chatEls();
+  if (!e.fab || !e.panel) return;
+
+  paintChatFab();                 // 气泡图标是画出来的，不是静态文件
+  bindChatScrollTracking();       // 记用户是否停在底部，避免流式时抢走滚动条
+
+  e.fab.addEventListener("click", () => toggleChat(true));
+  $("chat-close").addEventListener("click", () => toggleChat(false));
+  $("chat-clear").addEventListener("click", clearChat);
+
+  e.send.addEventListener("click", sendChat);
+
+  // Enter 发送 / Shift+Enter 换行
+  e.input.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && !ev.shiftKey) {
+      ev.preventDefault();
+      sendChat();
+    }
+  });
+  // 输入框随内容长高 (上限由 CSS max-height 兜住)
+  e.input.addEventListener("input", () => {
+    e.input.style.height = "auto";
+    e.input.style.height = Math.min(e.input.scrollHeight, 110) + "px";
+  });
+
+  e.ctxToggle.addEventListener("change", () => {
+    chatState.useContext = e.ctxToggle.checked;
+    renderChatContext();
+  });
+
+  // Esc 收起 —— 但输入框里有内容时不收, 免得误触丢掉正在打的字
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Escape" || !chatState.open) return;
+    if ((e.input.value || "").trim()) return;
+    toggleChat(false);
+  });
+
+  renderChatEmpty();
+  syncChatContextUI();
+}
+
+function toggleChat(open) {
+  const e = chatEls();
+  chatState.open = open;
+  e.panel.hidden = !open;
+  e.root.classList.toggle("is-open", open);
+  e.fab.setAttribute("aria-expanded", open ? "true" : "false");
+  if (open) {
+    e.dot.hidden = true;           // 打开即视为已读
+    syncChatContextUI();
+    setTimeout(() => e.input.focus(), 60);
+    scrollChatBottom();
+  }
+  e.input.style.height = "auto";
+}
+
+/** 客户选择变化时刷新"结合当前客户"这一行 —— 没选客户就整行隐藏 */
+function syncChatContextUI() {
+  const e = chatEls();
+  if (!e.ctxWrap) return;
+  const cust = state.currentCustomer;
+  const hasCust = Boolean(state.currentUser && cust);
+  e.ctxWrap.hidden = !hasCust;
+  if (hasCust) {
+    e.ctxName.textContent = (cust && cust.name) || state.currentUser;
+    e.ctxToggle.checked = chatState.useContext;
+  }
+  renderChatContext();
+}
+
+function renderChatContext() {
+  const e = chatEls();
+  if (!e.sub) return;
+  const on = !e.ctxWrap.hidden && chatState.useContext;
+  e.sub.textContent = on
+    ? `已结合 ${e.ctxName.textContent} 的资料`
+    : "理财通识与系统概念，随问随答";
+}
+
+function renderChatEmpty() {
+  const e = chatEls();
+  if (chatState.msgs.length) return;
+  e.body.innerHTML = `
+    <div class="chat-empty">
+      <div class="chat-empty-icon">💬</div>
+      <div class="chat-empty-title">有什么想了解的？</div>
+      <div class="chat-chips">
+        ${CHAT_SUGGESTIONS.map(s =>
+          `<button class="chat-chip" type="button">${esc(s)}</button>`).join("")}
+      </div>
+    </div>`;
+  e.body.querySelectorAll(".chat-chip").forEach(btn => {
+    btn.addEventListener("click", () => {
+      e.input.value = btn.textContent;
+      sendChat();
+    });
+  });
+}
+
+function chatMsgHtml(role, content, extraClass = "") {
+  const isUser = role === "user";
+  return `
+    <div class="chat-msg ${isUser ? "is-user" : "is-bot"}">
+      <div class="chat-avatar">${isUser ? "我" : "AI"}</div>
+      <div class="chat-bubble ${extraClass}">${esc(content)}</div>
+    </div>`;
+}
+
+function appendChatMsg(role, content, extraClass = "") {
+  const e = chatEls();
+  const emptyBox = e.body.querySelector(".chat-empty");
+  if (emptyBox) emptyBox.remove();
+  e.body.insertAdjacentHTML("beforeend", chatMsgHtml(role, content, extraClass));
+  scrollChatBottom();
+  return e.body.lastElementChild;      // 返回整条消息元素，调用方可能要滚动定位
+}
+
+/**
+ * 滚动到底部 —— 但**只在用户本来就在底部时才滚**。
+ *
+ * 理由: 回答动辄几百字, 用户读到一半想往上翻看自己的提问时,
+ * 每一帧 delta 都强制拉到底会把页面从手指下面"抢走"。
+ * 所以记住"用户是否停在底部", 是才跟随, 不是就不打扰。
+ */
+function scrollChatBottom(force = false) {
+  const e = chatEls();
+  if (!force && !chatState.stickToBottom) return;
+  e.body.scrollTop = e.body.scrollHeight;
+}
+
+/** 监听滚动位置, 更新"是否贴底"这个状态 */
+function bindChatScrollTracking() {
+  const e = chatEls();
+  e.body.addEventListener("scroll", () => {
+    const gap = e.body.scrollHeight - e.body.scrollTop - e.body.clientHeight;
+    chatState.stickToBottom = gap < 40;      // 40px 容差, 免得太敏感
+  });
+}
+
+function clearChat() {
+  if (chatState.streaming) return;
+  chatState.msgs = [];
+  chatEls().body.innerHTML = "";
+  renderChatEmpty();
+}
+
+function setChatBusy(busy) {
+  const e = chatEls();
+  chatState.streaming = busy;
+  e.send.disabled = busy;
+  e.send.textContent = busy ? "…" : "发送";
+}
+
+async function sendChat() {
+  const e = chatEls();
+  if (chatState.streaming) return;
+  const text = (e.input.value || "").trim();
+  if (!text) return;
+
+  e.input.value = "";
+  e.input.style.height = "auto";
+  const userMsgEl = appendChatMsg("user", text);
+  chatState.msgs.push({ role: "user", content: text });
+
+  const ctxUser = (!e.ctxWrap.hidden && chatState.useContext) ? state.currentUser : "";
+  const bubble = appendChatMsg("assistant", "", "is-streaming").querySelector(".chat-bubble");
+  // 新问题发出后，把**用户自己那句**顶到可视区顶部，而不是一直盯着底部。
+  // 否则一条长回答会把提问顶出屏幕，用户就看不到自己在问什么了。
+  chatState.stickToBottom = true;
+  if (userMsgEl) {
+    const top = userMsgEl.offsetTop - e.body.offsetTop - 8;
+    e.body.scrollTop = Math.max(0, top);
+  }
+  setChatBusy(true);
+
+  const ctrl = new AbortController();
+  chatState.abort = ctrl;
+  let answer = "";
+  let blocked = false;
+
+  try {
+    const r = await window.fetch("/api/chat", {
+      method: "POST",
+      credentials: "same-origin",
+      signal: ctrl.signal,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        messages: chatState.msgs,
+        user_id: ctxUser || "",
+      }),
+    });
+
+    if (r.status === 401) { onSessionLost(); throw new Error("登录已失效，请重新登录"); }
+    if (!r.ok) {
+      let detail = `请求失败 (${r.status})`;
+      try { const b = await r.json(); detail = (b && b.detail) || detail; } catch (_) {}
+      throw new Error(detail);
+    }
+
+    await readChatStream(r, (ev) => {
+      if (ev.event === "delta") {
+        answer += (ev.data && ev.data.t) || "";
+        bubble.textContent = answer;
+        scrollChatBottom();
+      } else if (ev.event === "replace") {
+        // 后端全文审核判越界 → 整段换掉已流出的内容
+        answer = (ev.data && ev.data.text) || "";
+        blocked = true;
+        bubble.textContent = answer;
+        bubble.classList.remove("is-streaming");
+        bubble.classList.add("is-blocked");
+        scrollChatBottom();
+      } else if (ev.event === "notice") {
+        bubble.classList.remove("is-streaming");
+        bubble.classList.add("is-error");
+      } else if (ev.event === "error") {
+        throw new Error((ev.data && ev.data.message) || "回答生成中断");
+      }
+    });
+
+    bubble.classList.remove("is-streaming");
+    if (blocked) bubble.classList.add("is-blocked");
+    // 流式过程用 textContent（快且绝无注入风险），结束后才转 Markdown。
+    // 不能边流边转: 半个 "**粗" 会被渲染成字面量星号，视觉上跳一下。
+    if (answer) bubble.innerHTML = renderMiniMarkdown(answer);
+    if (answer) {
+      chatState.msgs.push({ role: "assistant", content: answer });
+    }
+  } catch (err) {
+    bubble.classList.remove("is-streaming");
+    if (err && err.name === "AbortError") {
+      bubble.textContent = answer ? answer + "\n\n（已中断）" : "（已取消）";
+      if (answer) chatState.msgs.push({ role: "assistant", content: answer });
+    } else {
+      bubble.classList.add("is-error");
+      bubble.textContent = (err && err.message) || "请求出错了，请稍后再试";
+    }
+  } finally {
+    chatState.abort = null;
+    setChatBusy(false);
+    syncChatContextUI();
+  }
+}
+
+/**
+ * 解析 SSE 帧流。
+ *
+ * 不用 EventSource 是因为它只支持 GET 且不能带 body。这里手工按
+ * "空行分隔事件、event:/data: 前缀取字段" 的规则切帧。
+ *
+ * 两处容易踩的地方:
+ *   1. 一个 chunk 可能**切在帧中间** —— 必须留 buffer 跨 chunk 拼接,
+ *      不能对单个 chunk 直接 split("\n\n")。
+ *   2. 大模型一次吐的字节可能被拆成多个 UTF-8 序列, 所以先用
+ *      {stream:true} 解码, 再在处理残留字节时收尾。
+ */
+async function readChatStream(response, onEvent) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buf = "";
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+
+    let idx;
+    while ((idx = buf.indexOf("\n\n")) >= 0) {
+      const raw = buf.slice(0, idx);
+      buf = buf.slice(idx + 2);
+      if (!raw.trim()) continue;
+
+      let eventName = "message";
+      const dataLines = [];
+      for (const line of raw.split("\n")) {
+        if (line.startsWith("event:")) eventName = line.slice(6).trim();
+        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+      }
+      let data = null;
+      if (dataLines.length) {
+        try { data = JSON.parse(dataLines.join("\n")); } catch (_) { data = null; }
+      }
+      onEvent({ event: eventName, data });
+    }
+  }
+  // 收尾: 个别服务端可能在最后一帧后不带空行
+  buf += decoder.decode();
+  if (buf.trim()) {
+    let eventName = "message";
+    const dataLines = [];
+    for (const line of buf.split("\n")) {
+      if (line.startsWith("event:")) eventName = line.slice(6).trim();
+      else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+    }
+    if (dataLines.length) {
+      try { onEvent({ event: eventName, data: JSON.parse(dataLines.join("\n")) }); } catch (_) {}
+    }
+  }
+}
+
+/**
+ * 极简 Markdown → HTML（只处理对话里实际会出现的几种标记）。
+ *
+ * 为什么不引 marked / DOMPurify: 对话内容只来自自家模型, 需要支持的语法也就
+ * 粗体、行内代码、有序/无序列表这几种。引一个 30KB 的库再配一个 20KB 的
+ * sanitizer, 换来的能力远超需要, 而且每多一个正则就多一处 XSS 风险面。
+ *
+ * **安全前提: 必须先 esc() 再替换**。顺序反了 (先替换 markdown 再 esc) 会把
+ * 用户输入里的 <script> 当成标签保留下来 —— 这是这类"简易渲染器"最常见的洞。
+ * 这里先整体转义, 于是所有 < > & 都已是实体, 后面插入的标签全部是我们自己
+ * 生成的固定字符串, 不存在拼接用户输入的情况。
+ */
+function renderMiniMarkdown(raw) {
+  let s = esc(raw || "");
+  // 行内代码 `x` —— 先处理, 免得里面的星号被当成粗体
+  s = s.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+  // 粗体 **x**
+  s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  // 斜体 *x*（要求两侧不是星号，避免与粗体冲突）
+  s = s.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
+  return s;
+}
+
+/**
+ * 画对话气泡的图标 —— 在 canvas 上画完转成 dataURL 塞进 <img>。
+ *
+ * 为什么不用内联 SVG: 抓换成图片时浏览器对矢量元素的渲染会出现轮廓丢失
+ * （实测截图里气泡只剩渐变底、图标不见了）。位图则所见即所得。
+ *
+ * 用 devicePixelRatio 放大画布再缩小显示，与项目里其它 canvas
+ * （图谱小地图 / 组合饼图）保持同一套高清做法。
+ */
+function paintChatFab() {
+  const img = $("chat-fab-img");
+  if (!img || !window.HTMLCanvasElement) return;
+  const size = 56;
+  const dpr = window.devicePixelRatio || 1;
+  const c = document.createElement("canvas");
+  c.width = Math.round(size * dpr);
+  c.height = Math.round(size * dpr);
+  const ctx = c.getContext("2d");
+  if (!ctx) return;
+  ctx.scale(dpr, dpr);
+
+  // 渐变底
+  const g = ctx.createLinearGradient(0, 0, size, size);
+  g.addColorStop(0, "#4f46e5");
+  g.addColorStop(1, "#818cf8");
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(size / 2, size / 2, size / 2, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 对话框轮廓（圆角矩形 + 左下角小尾巴）
+  const w = 27, h = 20;
+  const x = (size - w) / 2, y = (size - h) / 2 - 1;
+  const r = 6;
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = 2.1;
+  ctx.lineJoin = "round";
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r + 5, y + h);
+  ctx.lineTo(x + r, y + h + 4);       // 尾巴
+  ctx.lineTo(x + r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+  ctx.stroke();
+
+  // 三个圆点（"正在对话"的视觉暗示）
+  ctx.fillStyle = "#ffffff";
+  const cy = y + h / 2;
+  [-6, 0, 6].forEach(dx => {
+    ctx.beginPath();
+    ctx.arc(size / 2 + dx, cy, 1.55, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  img.src = c.toDataURL("image/png");
 }

@@ -21,6 +21,7 @@ from models.knowledge_graph import (
     KnowledgeGraph, GraphNode, GraphEdge, NodeType, RelationType,
 )
 from models.risk_level import risk_num
+from models.taxonomy import is_cash_product
 
 # 概念规则表                                                                    #
 #   (概念 key, 中文名, 判定函数)                                                  #
@@ -33,7 +34,13 @@ PRIMARY_CONCEPTS = ("education_fund", "retirement_fund", "emergency_fund",
 
 
 def _is_cash(p: Dict) -> bool:
-    return p.get("product_type") == "cash_management"
+    """现金管理类 —— 只有 cash_product 表里那 4 只, 产品库里没有。
+
+    2026-12-10 起 ``classify_product`` 不再产出 ``cash_management``,
+    所以产品库里的产品这里恒为 False。判据统一走 ``is_cash_product``,
+    避免和 API / 前端各处各写一遍口径。
+    """
+    return is_cash_product(p)
 
 
 def _is_fixed(p: Dict) -> bool:
@@ -46,6 +53,21 @@ def _is_mixed(p: Dict) -> bool:
 
 def _is_equity(p: Dict) -> bool:
     return p.get("product_type") == "equity"
+
+
+def _is_non_cash(p: Dict) -> bool:
+    """非现金类 —— 开放方式空白或灵活申赎的产品。"""
+    return p.get("product_type") == "non_cash"
+
+
+def _is_regular_open_type(p: Dict) -> bool:
+    """定期开放类（每日开放 / 最短持有期 / 定期开放）—— 按开放方式归属的类别。"""
+    return p.get("product_type") == "regular_open_type"
+
+
+def _is_period_type(p: Dict) -> bool:
+    """周期类（投资周期型产品）。"""
+    return p.get("product_type") == "period_type"
 
 
 def _hold_days(p: Dict) -> int:
@@ -177,6 +199,21 @@ def _c_cash_management(p: Dict) -> Optional[float]:
     return 0.96 if _is_cash(p) else None
 
 
+def _c_non_cash(p: Dict) -> Optional[float]:
+    """非现金类 —— 开放方式字段为空或灵活申赎。"""
+    return 0.88 if _is_non_cash(p) else None
+
+
+def _c_regular_open_type(p: Dict) -> Optional[float]:
+    """定期开放类 —— 按开放方式归属的新类别 (每日开放/最短持有期/定期开放)。"""
+    return 0.90 if _is_regular_open_type(p) else None
+
+
+def _c_period_type(p: Dict) -> Optional[float]:
+    """周期类 —— 投资周期型产品。"""
+    return 0.90 if _is_period_type(p) else None
+
+
 def _c_short_term(p: Dict) -> Optional[float]:
     d = _hold_days(p)
     if p.get("open_type") == "每日开放":
@@ -300,6 +337,11 @@ CONCEPT_RULES: List[Tuple[str, str, Callable[[Dict], Optional[float]]]] = [
     ("big_purchase",        "大额消费",   _c_big_purchase),
     # --- 细分概念 (产品经理视角的选品维度) ---
     ("cash_management",        "现金管理",   _c_cash_management),
+    # 2026-12-10 新增的两个产品类别概念 —— 与"定期开放/每日开放"这类
+    # 开放方式概念是不同维度: 前者是产品分类, 后者是开放方式的细分标签。
+    ("non_cash",               "非现金类",   _c_non_cash),
+    ("regular_open_type",      "定期开放类", _c_regular_open_type),
+    ("period_type",            "周期类",     _c_period_type),
     ("short_term",             "短期理财",   _c_short_term),
     ("medium_term",            "中期理财",   _c_medium_term),
     ("long_term",              "长期理财",   _c_long_term),

@@ -373,6 +373,37 @@ class ProviderCallBudget:
                 counter.spend(1)
         return out
 
+    def chat_stream(self, *args, **kwargs):
+        """流式对话 — 预算口径与 chat() 一致, 但**检查时机特殊**.
+
+        为什么不能像 chat() 那样"调完再计数":
+        chat_stream 返回的是生成器, 方法体在**第一次 next() 时才开始执行**。
+        若沿用 chat() 的写法, 预算检查和计数都会推迟到生成器被迭代 ——
+        而 SSE 路由是在生成器外部包了一层线程去迭代的, 拿不到这个时机。
+        更要紧的是: 一旦预算耗尽, 调用方必须**在开始流式之前**就收到异常,
+        否则前端会先收到一个 meta 事件, 然后流到一半才失败。
+
+        所以这里在**拿到生成器的这一刻**就做预算检查和扣减, 再把真正的生成器
+        原样返回。代价是: 极少数情况下生成器可能根本没被迭代 (调用方拿到后
+        就丢弃), 这一次会被多记一笔 —— 相比"跑满整个回答却不计费", 这个偏差
+        是安全的方向。
+        """
+        budget = object.__getattribute__(self, "_budget")
+        billable = self._is_billable()
+        if billable and not budget.consume(1):
+            object.__setattr__(self, "_blocked_calls",
+                               object.__getattribute__(self, "_blocked_calls") + 1)
+            log.error("LLM 日调用预算已用完 (%s) — 拒绝新的流式对话", budget.stats())
+            raise RuntimeError(
+                "今日模型调用预算已用完, 已暂停新的对话请求 "
+                "(如需继续请调整 LC_LLM_DAILY_BUDGET 或次日再试)")
+        out = object.__getattribute__(self, "_client").chat_stream(*args, **kwargs)
+        if billable:
+            counter = object.__getattribute__(self, "_counter")
+            if counter is not None:
+                counter.spend(1)
+        return out
+
     def stats(self) -> Dict:
         budget = object.__getattribute__(self, "_budget")
         return {**budget.stats(),

@@ -37,6 +37,7 @@ from typing import Dict, List, Optional, Tuple
 
 from tools.data_source import BaseDataSource
 from models.risk_level import risk_num
+from models.taxonomy import is_cash_product
 from tools.product_schema import DERIVED_ENGINE_FIELDS, library_fingerprint
 
 log = logging.getLogger("lc_recommend_system.local_data_source")
@@ -179,7 +180,7 @@ class LocalJSONDataSource(BaseDataSource):
         out["win_rate_1y"] = self._first_num(wins, ("m12", "since", "ytd"))
         # 现金管理类看近 1 月年化更贴近现实 (对应基金 7 日年化)
         out["annualized_return_7d"] = (
-            returns.get("m1") if p.get("product_type") == "cash_management" else None
+            returns.get("m1") if is_cash_product(p) else None
         )
         # 前端列表排序 / 展示用的展示口径
         out["return_1y_display"] = ret_1y

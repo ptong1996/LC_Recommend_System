@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <meta name="referrer" content="same-origin" />
 <link rel="icon" type="image/png" href="/static/img/favicon.png?v=1" />
-<link rel="stylesheet" href="/static/style.css?v=60" />
+<link rel="stylesheet" href="/static/style.css?v=63" />
 <script src="/static/vendor/vis-network.min.js?v=45"></script>
 </head>
 <body>
@@ -390,7 +390,51 @@
   </div>
 
   <div class="toast" id="toast"></div>
+
+  <!-- 理财助手：收起 = 右下角气泡；展开 = 对话面板 -->
+  <div class="chat-root" id="chat-root">
+    <button class="chat-fab" id="chat-fab" type="button"
+            title="咨询理财助手" aria-label="打开理财助手" aria-expanded="false">
+      <!-- 图标是运行时按 devicePixelRatio 画出来的位图（见 app.js::paintChatFab）。
+           不用内联 SVG: 抓换成图片时会因矢量渲染与外链字体缺失, 出现轮廓丢失。 -->
+      <img id="chat-fab-img" alt="" width="56" height="56" draggable="false">
+      <span class="chat-fab-dot" id="chat-fab-dot" hidden></span>
+    </button>
+
+    <div class="chat-panel" id="chat-panel" hidden
+         role="dialog" aria-modal="false" aria-labelledby="chat-title">
+      <div class="chat-head">
+        <div class="chat-head-text">
+          <div class="chat-title" id="chat-title">理财助手</div>
+          <div class="chat-sub" id="chat-sub">理财通识与系统概念，随问随答</div>
+        </div>
+        <div class="chat-head-actions">
+          <button class="chat-icon-btn" id="chat-clear" type="button"
+                  title="清空对话" aria-label="清空对话">⟲</button>
+          <button class="chat-icon-btn" id="chat-close" type="button"
+                  title="收起" aria-label="收起对话">✕</button>
+        </div>
+      </div>
+
+      <!-- 当前客户上下文开关：只在有选中客户时显示 -->
+      <label class="chat-ctx" id="chat-ctx-wrap" hidden>
+        <input type="checkbox" id="chat-ctx-toggle" checked>
+        <span class="chat-ctx-text">结合当前客户
+          <b id="chat-ctx-name">—</b> 的资料回答</span>
+      </label>
+
+      <div class="chat-body" id="chat-body"></div>
+
+      <div class="chat-foot">
+        <textarea class="chat-input" id="chat-input" rows="1"
+                  placeholder="问点什么…（Enter 发送，Shift+Enter 换行）"
+                  maxlength="2000"></textarea>
+        <button class="chat-send" id="chat-send" type="button"
+                title="发送" aria-label="发送">发送</button>
+      </div>
+    </div>
+  </div>
 </div>
-<script src="/static/app.js?v=65"></script>
+<script src="/static/app.js?v=68"></script>
 </body>
 </html>

@@ -15,7 +15,7 @@ import time
 import zlib
 import logging
 from abc import ABC, abstractmethod
-from typing import List, Dict, Optional, Any
+from typing import List, Dict, Optional, Any, Iterator
 from dataclasses import dataclass
 
 from models.taxonomy import PRODUCT_TYPE_CN
@@ -128,6 +128,21 @@ class BaseLLMClient(ABC):
     @abstractmethod
     def embed(self, texts: List[str]) -> List[List[float]]:
         pass
+
+    def chat_stream(self, messages: List[LLMMessage],
+                    temperature: float = 0.3) -> Iterator[str]:
+        """流式对话 — 逐块 yield 文本增量 (仅新增接口, 不影响 chat/chat_fast).
+
+        为什么单独开一个方法而不是给 chat 加 stream 参数:
+        chat() 的返回类型是 str, 被意图识别 / 精排 / 话术三处按"完整字符串"
+        消费 (其中两处还要 ``response_format="json"`` 交给 SDK 解析)。把返回
+        类型改成生成器会让这三处全部失效, 收益远小于风险。所以流式单独走一条
+        方法, chat() 语义一字不动。
+
+        默认实现退回「非流式 + 一次性吐出」: 保证子类不覆写也能用 —— 只是退化成
+        假流式。OpenAIClient 覆写它来真正逐块转发。
+        """
+        yield self.chat(messages, temperature)
 
 
 def _first_env(*names: str, default: str = "") -> str:
@@ -356,6 +371,84 @@ class OpenAIClient(BaseLLMClient):
                   self.max_retries + 1, last_error)
         return self._mock.chat(messages, temperature, response_format)
 
+    # chat_stream                                                          #
+    def chat_stream(self, messages: List[LLMMessage],
+                    temperature: float = 0.3) -> Iterator[str]:
+        """流式对话 — 逐块 yield 文本增量.
+
+        **只在真的能流式时才走流式**: 未接真模型 (无 key / 单测) 时直接走 mock
+        的整段文本一次吐出, 避免让 mock 假装逐字。
+
+        失败语义与 chat() 对齐, 但**必须小心一个差异**: chat() 是「全部重试失败 →
+        整体退回 mock」。流式做不到这一点 —— 一旦已经把前半段吐给浏览器, 就不能
+        再"退回 mock 重新说一遍", 否则用户会看到两段拼接的回答。
+
+        所以这里采取「**首块之前可重试, 首块之后不重试**」:
+          · 还没吐出任何内容 → 与 chat() 一样重试, 全部失败则降级为 mock 文本
+          · 已经吐出内容     → 只记日志并把异常抛给上层 (由 SSE 层发 error 事件),
+                               绝不凭空续写
+
+        ``last_chat_degraded`` 同样在开始时复位, 结束/降级时置位, 供调用方判断。
+        """
+        check_cancelled()
+        self.last_chat_degraded = False
+        self.last_chat_error = ""
+
+        if not self._use_real:
+            text = self._mock.chat(messages, temperature, None)
+            if text:
+                yield text
+            return
+
+        last_error: Optional[Exception] = None
+        for attempt in range(self.max_retries + 1):
+            emitted = False          # 本轮是否已向调用方吐出过内容
+            try:
+                kwargs: Dict[str, Any] = {
+                    "model": self.chat_model,
+                    "messages": [{"role": m.role, "content": m.content}
+                                 for m in messages],
+                    "temperature": temperature,
+                    "stream": True,
+                }
+                stream = self._client.chat.completions.create(**kwargs)
+                for chunk in stream:
+                    choices = getattr(chunk, "choices", None) or []
+                    if not choices:
+                        continue
+                    delta = getattr(choices[0], "delta", None)
+                    piece = getattr(delta, "content", None) if delta else None
+                    if piece:
+                        emitted = True
+                        yield piece
+                with self._stats_lock:
+                    self.stats["chat_live"] += 1
+                return
+            except Exception as e:                                # noqa: BLE001
+                last_error = e
+                with self._stats_lock:
+                    self.stats["last_error"] = str(e)[:200]
+                log.warning("[OpenAIClient] stream attempt %d failed: %s",
+                            attempt + 1, e)
+                # 已经吐过内容 → 不能重试也不能降级, 直接把异常交给上层
+                if emitted:
+                    self.last_chat_degraded = True
+                    self.last_chat_error = str(last_error)[:200]
+                    raise
+                if attempt < self.max_retries:
+                    time.sleep(0.6 * (2 ** attempt))
+
+        # 全程未吐出任何内容才降级 —— 此时浏览器侧还是空的, 换成 mock 不会串话
+        with self._stats_lock:
+            self.stats["chat_fallback"] += 1
+        self.last_chat_degraded = True
+        self.last_chat_error = str(last_error)[:200] if last_error else ""
+        log.error("[OpenAIClient] stream 全 %d 次失败, 退回 mock: %s",
+                  self.max_retries + 1, last_error)
+        text = self._mock.chat(messages, temperature, None)
+        if text:
+            yield text
+
     # embed                                                                #
     def embed(self, texts: List[str]) -> List[List[float]]:
         """批量嵌入 — 自动按 embed_batch 切块.
@@ -500,7 +593,9 @@ class MockLLMClient(BaseLLMClient):
     # 每个投资目标关心的产品属性, 值 = 该属性上的加分权重
     _GOAL_PREFERENCE = {
         "emergency_fund": {
-            "product_type":  {"cash_management": 1.0, "fixed_income": 0.55},
+            "product_type":  {"cash_management": 1.0, "non_cash": 0.80,
+                              "regular_open_type": 0.90,
+                              "period_type": 0.35, "fixed_income": 0.55},
             "open_type":     {"每日开放": 1.0, "最短持有期": 0.55, "投资周期": 0.35,
                               "定期开放": 0.15},
             "max_hold_days": 30,
@@ -508,19 +603,25 @@ class MockLLMClient(BaseLLMClient):
             "min_return":    0.008,
         },
         "wealth_preservation": {
-            "product_type":  {"cash_management": 0.90, "fixed_income": 1.0},
+            "product_type":  {"cash_management": 0.90, "non_cash": 0.80,
+                              "regular_open_type": 0.85,
+                              "period_type": 0.70, "fixed_income": 1.0},
             "risk_max":      2,
             "max_drawdown":  0.004,
             "min_return":    0.012,
         },
         "steady_income": {
-            "product_type":  {"cash_management": 0.70, "fixed_income": 1.0,
+            "product_type":  {"cash_management": 0.70, "non_cash": 0.65,
+                              "regular_open_type": 0.70,
+                              "period_type": 0.75, "fixed_income": 1.0,
                               "mixed": 0.25},
             "max_drawdown":  0.010,
             "min_return":    0.018,
         },
         "education_fund": {
-            "product_type":  {"fixed_income": 1.0, "cash_management": 0.45,
+            "product_type":  {"fixed_income": 1.0, "non_cash": 0.80,
+                              "regular_open_type": 0.75,
+                              "period_type": 0.60, "cash_management": 0.45,
                               "mixed": 0.50},
             "hold_range":    (180, 1200),
             "risk_max":      2,
@@ -529,13 +630,17 @@ class MockLLMClient(BaseLLMClient):
         },
         "retirement_fund": {
             "hold_min":      365,
-            "product_type":  {"fixed_income": 1.0, "cash_management": 0.35,
+            "product_type":  {"fixed_income": 1.0, "non_cash": 0.70,
+                              "regular_open_type": 0.60,
+                              "period_type": 0.55, "cash_management": 0.35,
                               "mixed": 0.70},
             "theme":         ("养老", "添颐", "安享", "心益"),
             "min_return":    0.022,
         },
         "capital_growth": {
-            "product_type":  {"mixed": 1.0, "equity": 1.0, "fixed_income": 0.30,
+            "product_type":  {"mixed": 1.0, "equity": 1.0, "non_cash": 0.35,
+                              "fixed_income": 0.30,
+                              "regular_open_type": 0.10, "period_type": 0.25,
                               "cash_management": 0.05},
             "max_drawdown":  0.060,      # 只做"别太极端"的软约束
             "min_return":    0.030,
